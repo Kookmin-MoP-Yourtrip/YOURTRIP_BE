@@ -33,7 +33,6 @@ import backend.yourtrip.global.ai.grounding.GroundedDay;
 import backend.yourtrip.global.ai.grounding.GroundedPlace;
 import backend.yourtrip.global.ai.grounding.GroundedSlot;
 import backend.yourtrip.global.ai.grounding.GroundingStage;
-import backend.yourtrip.global.ai.grounding.PlaceUrlEnricher;
 import backend.yourtrip.global.ai.route.RouteOptimizer;
 import backend.yourtrip.global.ai.route.SlotType;
 import backend.yourtrip.global.exception.BusinessException;
@@ -82,8 +81,6 @@ class AiCoursePipelineTest {
     private CuratorAgent curatorAgent;
     @Mock
     private GroundingStage groundingStage;
-    @Mock
-    private PlaceUrlEnricher placeUrlEnricher;
 
     private SimpleMeterRegistry registry;
     private AiCourseMetrics metrics;
@@ -96,7 +93,7 @@ class AiCoursePipelineTest {
 
     private AiCoursePipeline pipelineWithBudget(int budgetMs) {
         return new AiCoursePipeline(plannerAgent, candidateRetrievalStage, curatorAgent,
-            groundingStage, new RouteOptimizer(), placeUrlEnricher, metrics,
+            groundingStage, new RouteOptimizer(), metrics,
             new AiCourseProperties(budgetMs));
     }
 
@@ -116,7 +113,7 @@ class AiCoursePipelineTest {
     }
 
     private static GroundedPlace place(String name, SlotType slotType, double lat, double lon) {
-        return new GroundedPlace(name, slotType, lat, lon, "경북 경주시 " + name + "로 1", null,
+        return new GroundedPlace(name, slotType, lat, lon, "경북 경주시 " + name + "로 1",
             CandidateSourceType.SEEDED, null);
     }
 
@@ -131,12 +128,6 @@ class AiCoursePipelineTest {
         return new GroundedDay(day, Arrays.stream(slotTypes)
             .map(slotType -> new GroundedSlot(slotType, List.<GroundedPlace>of()))
             .toList());
-    }
-
-    /** URL 보강은 기본적으로 항등이다 — 그 자체를 묻는 테스트에서만 따로 스텁한다. */
-    private void givenEnricherIsIdentity() {
-        given(placeUrlEnricher.enrich(anyString(), anyList(), any()))
-            .willAnswer(invocation -> invocation.getArgument(1));
     }
 
     private void givenGrounded(List<GroundedDay> days) {
@@ -161,17 +152,15 @@ class AiCoursePipelineTest {
             givenPlannerAndCurator(plan);
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
             InOrder order = inOrder(plannerAgent, candidateRetrievalStage, curatorAgent,
-                groundingStage, placeUrlEnricher);
+                groundingStage);
             order.verify(plannerAgent).plan(anyString(), anyInt(), anyList(), any(), any());
             order.verify(candidateRetrievalStage).retrieve(anyString(), any(), anyList(), any());
             order.verify(curatorAgent).curate(any(), any(), anyList(), any(), any());
             order.verify(groundingStage).ground(anyString(), anyList(), any(), any());
-            order.verify(placeUrlEnricher).enrich(anyString(), anyList(), any());
             order.verifyNoMoreInteractions();
         }
 
@@ -181,7 +170,6 @@ class AiCoursePipelineTest {
             givenPlannerAndCurator(plan(1, SlotType.ATTRACTION));
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
             LlmWorkLease lease = new AiCourseAdmission(new AiAdmissionProperties(16, 8, 5),
                 new AiCourseMetrics(new SimpleMeterRegistry()))
                 .admit(1, admitted -> {
@@ -199,7 +187,6 @@ class AiCoursePipelineTest {
             givenPlannerAndCurator(plan(1, SlotType.ATTRACTION));
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -217,7 +204,6 @@ class AiCoursePipelineTest {
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON),
                 place("황남밀면", SlotType.MEAL, CHEOMSEONGDAE_LAT, CHEOMSEONGDAE_LON))));
-            givenEnricherIsIdentity();
 
             AiCourseDraft draft = pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -241,7 +227,6 @@ class AiCoursePipelineTest {
             givenPlannerAndCurator(plan);
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             AiCourseDraft draft = pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -263,7 +248,6 @@ class AiCoursePipelineTest {
             given(curatorAgent.curate(any(), any(), anyList(), any(), any())).willReturn(List.of());
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             AiCourseDraft draft = pipeline().generate(CourseBrief.of(LOCATION, 2, KEYWORDS));
 
@@ -301,7 +285,6 @@ class AiCoursePipelineTest {
                     List.of(new CuratedSlot(SlotType.ATTRACTION, List.of())))));
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -341,9 +324,6 @@ class AiCoursePipelineTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting(e -> ((BusinessException) e).getErrorCode())
                 .isEqualTo(AiCourseErrorCode.AI_GROUNDING_FAILED);
-
-            // 실패해도 URL 보강에는 가지 않는다 — 채울 장소가 없다.
-            verify(placeUrlEnricher, never()).enrich(anyString(), anyList(), any());
         }
 
         @Test
@@ -372,60 +352,12 @@ class AiCoursePipelineTest {
                 groundedDay(1, place("천마총", SlotType.ATTRACTION,
                     CHEONMACHONG_LAT, CHEONMACHONG_LON)),
                 emptyGroundedDay(2, SlotType.ATTRACTION)));
-            givenEnricherIsIdentity();
 
             AiCourseDraft draft = pipeline().generate(CourseBrief.of(LOCATION, 2, KEYWORDS));
 
             assertThat(draft.days()).hasSize(2);
             assertThat(draft.days().get(0).places()).hasSize(1);
             assertThat(draft.days().get(1).places()).isEmpty();
-        }
-    }
-
-    @Nested
-    @DisplayName("URL 보강 — 인덱스로 원자리에 되돌린다")
-    class UrlEnrichment {
-
-        @Test
-        @DisplayName("day 를 넘어가도 URL 이 제자리에 붙는다")
-        void reassemblesAcrossDays() {
-            givenPlannerAndCurator(plan(2, SlotType.ATTRACTION));
-            givenGrounded(List.of(
-                groundedDay(1, place("천마총", SlotType.ATTRACTION,
-                    CHEONMACHONG_LAT, CHEONMACHONG_LON)),
-                groundedDay(2, place("첨성대", SlotType.ATTRACTION,
-                    CHEOMSEONGDAE_LAT, CHEOMSEONGDAE_LON))));
-            given(placeUrlEnricher.enrich(anyString(), anyList(), any()))
-                .willAnswer(invocation -> {
-                    List<GroundedPlace> input = invocation.getArgument(1);
-                    return input.stream()
-                        .map(place -> place.withPlaceUrl("https://place.map.kakao.com/"
-                            + place.name()))
-                        .toList();
-                });
-
-            AiCourseDraft draft = pipeline().generate(CourseBrief.of(LOCATION, 2, KEYWORDS));
-
-            assertThat(draft.days().get(0).places().get(0).place().placeUrl())
-                .isEqualTo("https://place.map.kakao.com/천마총");
-            assertThat(draft.days().get(1).places().get(0).place().placeUrl())
-                .isEqualTo("https://place.map.kakao.com/첨성대");
-        }
-
-        @Test
-        @DisplayName("보강 결과의 크기가 어긋나면 보강 전 목록을 쓴다 — URL 때문에 코스가 죽지 않는다")
-        void fallsBackWhenSizeMismatches() {
-            givenPlannerAndCurator(plan(1, SlotType.ATTRACTION, SlotType.MEAL));
-            givenGrounded(List.of(groundedDay(1,
-                place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON),
-                place("황남밀면", SlotType.MEAL, CHEOMSEONGDAE_LAT, CHEOMSEONGDAE_LON))));
-            given(placeUrlEnricher.enrich(anyString(), anyList(), any())).willReturn(List.of());
-
-            AiCourseDraft draft = pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
-
-            assertThat(draft.days().get(0).places()).hasSize(2);
-            assertThat(draft.days().get(0).places())
-                .allSatisfy(place -> assertThat(place.place().placeUrl()).isNull());
         }
     }
 
@@ -469,7 +401,6 @@ class AiCoursePipelineTest {
                     new CuratedSlot(SlotType.MEAL, List.of())))));
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -484,7 +415,6 @@ class AiCoursePipelineTest {
             givenPlannerAndCurator(plan(1, SlotType.ATTRACTION, SlotType.MEAL));
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -500,12 +430,11 @@ class AiCoursePipelineTest {
         }
 
         @Test
-        @DisplayName("스테이지 6종의 지연이 모두 기록된다")
+        @DisplayName("스테이지 5종의 지연이 모두 기록된다")
         void recordsEveryStage() {
             givenPlannerAndCurator(plan(1, SlotType.ATTRACTION));
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -534,7 +463,7 @@ class AiCoursePipelineTest {
                 .tag("stage", "grounding").timer().count()).isEqualTo(1);
             // 도달하지 못한 단계는 0으로 남는다.
             assertThat(registry.get(AiCourseMetrics.PIPELINE_DURATION)
-                .tag("stage", "url_enrich").timer().count()).isZero();
+                .tag("stage", "route").timer().count()).isZero();
             // hard fail로 끝나도 그 시간만큼 예산을 썼다는 사실은 다르지 않다.
             assertThat(registry.get(AiCourseMetrics.REQUEST_DURATION).timer().count())
                 .isEqualTo(1);
@@ -545,13 +474,12 @@ class AiCoursePipelineTest {
         void recordsAdoptedBySource() {
             givenPlannerAndCurator(plan(1, SlotType.ATTRACTION, SlotType.MEAL));
             GroundedPlace fromModifier = new GroundedPlace("숨은 카페", SlotType.MEAL,
-                CHEOMSEONGDAE_LAT, CHEOMSEONGDAE_LON, "경북 경주시", null,
+                CHEOMSEONGDAE_LAT, CHEOMSEONGDAE_LON, "경북 경주시",
                 CandidateSourceType.LISTED, StyleTag.QUIET);
             givenGrounded(List.of(new GroundedDay(1, List.of(
                 new GroundedSlot(SlotType.ATTRACTION, List.of(place("천마총", SlotType.ATTRACTION,
                     CHEONMACHONG_LAT, CHEONMACHONG_LON))),
                 new GroundedSlot(SlotType.MEAL, List.of(fromModifier))))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
@@ -577,18 +505,17 @@ class AiCoursePipelineTest {
             givenPlannerAndCurator(plan(1, SlotType.ATTRACTION));
             givenGrounded(List.of(groundedDay(1,
                 place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
-            givenEnricherIsIdentity();
 
             pipeline().generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
 
             ArgumentCaptor<CourseDeadline> planner =
                 ArgumentCaptor.forClass(CourseDeadline.class);
-            ArgumentCaptor<CourseDeadline> enricher =
+            ArgumentCaptor<CourseDeadline> grounding =
                 ArgumentCaptor.forClass(CourseDeadline.class);
             verify(plannerAgent).plan(anyString(), anyInt(), anyList(), planner.capture(), any());
-            verify(placeUrlEnricher).enrich(anyString(), anyList(), enricher.capture());
+            verify(groundingStage).ground(anyString(), anyList(), any(), grounding.capture());
 
-            assertThat(enricher.getValue()).isSameAs(planner.getValue());
+            assertThat(grounding.getValue()).isSameAs(planner.getValue());
         }
     }
 }

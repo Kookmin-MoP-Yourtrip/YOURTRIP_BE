@@ -16,7 +16,6 @@ import backend.yourtrip.global.ai.config.AiCourseProperties;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
 import backend.yourtrip.global.ai.grounding.GroundedPlace;
 import backend.yourtrip.global.ai.grounding.GroundingStage;
-import backend.yourtrip.global.ai.grounding.PlaceUrlEnricher;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.prompt.PromptLoader;
 import backend.yourtrip.global.ai.route.RouteOptimizer;
@@ -359,7 +358,6 @@ class AiCourseRouteInputProbeTest {
             new CuratorAgent(llmClient, promptLoader, metrics, Runnable::run),
             new GroundingStage(kakaoClient, metrics, Runnable::run),
             routeOptimizer,
-            new PlaceUrlEnricher(kakaoClient, metrics, Runnable::run),
             metrics,
             // 예산을 넉넉히 준다 — 재려는 것은 지연이 아니라 동선이라, 데드라인에 걸려 단계가
             // 잘리면 관측 대상 자체가 사라진다. 지연 재측정은 8-6의 몫이다.

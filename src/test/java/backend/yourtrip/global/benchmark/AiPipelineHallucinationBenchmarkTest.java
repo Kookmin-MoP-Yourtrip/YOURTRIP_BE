@@ -83,7 +83,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
  *
  * <pre>
  *   baseline   NO_RESULT = 좌표를 못 얻음        → 지도에 못 찍는 장소
- *   파이프라인  NO_RESULT = 카카오에 없을 뿐      → 좌표는 있고 placeUrl 만 빈다
+ *   파이프라인  NO_RESULT = 카카오에 없을 뿐      → 좌표는 있다(placeUrl 은 싣지 않는다)
  * </pre>
  *
  * <p>즉 파이프라인에서 <b>"장소 미확보율"이라는 이름은 사실과 어긋난다</b> — 장소는 확보했고
@@ -178,7 +178,7 @@ class AiPipelineHallucinationBenchmarkTest {
 
     /** 파이프라인 고유 열. baseline 17열 <b>뒤에</b> 붙는다 — 앞을 건드리면 재채점 호환이 깨진다. */
     private static final String PIPELINE_CSV_HEADER =
-        ",source,modifier,slotType,pipelineLat,pipelineLng,pipelinePlaceUrl";
+        ",source,modifier,slotType,pipelineLat,pipelineLng";
 
     /** 요청 결말. 파이프라인은 degrade 로 흡수하므로 baseline 의 네 갈래가 성립하지 않는다. */
     private enum Outcome {
@@ -464,8 +464,7 @@ class AiPipelineHallucinationBenchmarkTest {
                 .append(p.matchedModifier() == null ? "" : p.matchedModifier().name()).append(',')
                 .append(p.slotType()).append(',')
                 .append(String.format("%.7f", p.latitude())).append(',')
-                .append(String.format("%.7f", p.longitude())).append(',')
-                .append(csv(p.placeUrl())).append('\n');
+                .append(String.format("%.7f", p.longitude())).append('\n');
         }
         writeUtf8Bom(RESULTS_DIR.resolve("hallucination-pipeline-" + runTag + ".csv"),
             sb.toString());

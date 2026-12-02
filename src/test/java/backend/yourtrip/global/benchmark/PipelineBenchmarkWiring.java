@@ -12,7 +12,6 @@ import backend.yourtrip.global.ai.candidate.TourApiSource;
 import backend.yourtrip.global.ai.config.AiCourseProperties;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
 import backend.yourtrip.global.ai.grounding.GroundingStage;
-import backend.yourtrip.global.ai.grounding.PlaceUrlEnricher;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.pipeline.AiCoursePipeline;
 import backend.yourtrip.global.ai.prompt.PromptLoader;
@@ -122,7 +121,6 @@ final class PipelineBenchmarkWiring {
             new CuratorAgent(llmClient, promptLoader, metrics, agentExecutor),
             new GroundingStage(kakaoClient, metrics, groundingExecutor),
             new RouteOptimizer(),
-            new PlaceUrlEnricher(kakaoClient, metrics, groundingExecutor),
             metrics,
             new AiCourseProperties(limits.budgetMs()));
     }

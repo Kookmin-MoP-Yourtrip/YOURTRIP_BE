@@ -12,8 +12,7 @@ import java.util.Set;
  * 계약 — "좌표 없는 장소를 거르는 책임은 호출자에 있다").
  *
  * <p><b>{@code placeUrl} 필드는 두지 않는다.</b> 네이버·TourAPI 응답 어느 쪽에도 카카오 플레이스
- * URL이 없다 — 그래서 {@code PlaceUrlEnricher}(5-10)가 존재하고, URL은 후보가 아니라 <b>배치가
- * 확정된 장소</b>에만 붙는다.
+ * URL이 없고, AI 코스는 placeUrl 을 싣지 않는다.
  *
  * @param source        SEEDED 또는 LISTED. {@link CandidateSourceType#SUGGESTED}는 목록 밖이라 올 수 없다
  * @param styleTags     LISTED는 {@link TourCategoryMapper}, 시드 유래는 {@code matchedModifier}에서 온다

@@ -16,7 +16,6 @@ import backend.yourtrip.global.ai.grounding.GroundedDay;
 import backend.yourtrip.global.ai.grounding.GroundedPlace;
 import backend.yourtrip.global.ai.grounding.GroundedSlot;
 import backend.yourtrip.global.ai.grounding.GroundingStage;
-import backend.yourtrip.global.ai.grounding.PlaceUrlEnricher;
 import backend.yourtrip.global.ai.route.RouteOptimizer;
 import backend.yourtrip.global.ai.route.RoutePlace;
 import backend.yourtrip.global.ai.route.RouteRequest;
@@ -41,11 +40,12 @@ import org.springframework.stereotype.Component;
  * 여섯 조각을 하나의 요청으로 잇는다 (ROADMAP 7-1).
  *
  * <pre>
- *   Planner -&gt; CandidateRetrieval -&gt; Curator -&gt; Grounding -&gt; RouteOptimizer -&gt; PlaceUrlEnricher
+ *   Planner -&gt; CandidateRetrieval -&gt; Curator -&gt; Grounding -&gt; RouteOptimizer
  * </pre>
  *
  * <p>LLM 호출은 {@code 1 + days}회다. {@code PlaceSignalStage}·{@code CriticAgent}·
- * {@code CandidateRefiner}는 V1 범위 밖이라 여기 없다.
+ * {@code CandidateRefiner}는 V1 범위 밖이라 여기 없다. 카카오 플레이스 URL 보강 단계는 AI 코스에
+ * placeUrl 을 싣지 않기로 하면서 없앴다.
  *
  * <h2>이 클래스만 갖는 책임 셋</h2>
  * 스테이지들은 전부 fail-open이라 <b>어디에서도 사용자 대면 실패가 나지 않는다.</b> 그래서
@@ -78,7 +78,6 @@ public class AiCoursePipeline {
     private final CuratorAgent curatorAgent;
     private final GroundingStage groundingStage;
     private final RouteOptimizer routeOptimizer;
-    private final PlaceUrlEnricher placeUrlEnricher;
     private final AiCourseMetrics metrics;
     private final Duration budget;
 
@@ -87,7 +86,6 @@ public class AiCoursePipeline {
         CuratorAgent curatorAgent,
         GroundingStage groundingStage,
         RouteOptimizer routeOptimizer,
-        PlaceUrlEnricher placeUrlEnricher,
         AiCourseMetrics metrics,
         AiCourseProperties properties) {
         this.plannerAgent = plannerAgent;
@@ -95,7 +93,6 @@ public class AiCoursePipeline {
         this.curatorAgent = curatorAgent;
         this.groundingStage = groundingStage;
         this.routeOptimizer = routeOptimizer;
-        this.placeUrlEnricher = placeUrlEnricher;
         this.metrics = metrics;
         this.budget = Duration.ofMillis(properties.budgetMs());
     }
@@ -150,7 +147,7 @@ public class AiCoursePipeline {
 
         Routed routed = timed(PipelineStage.ROUTE, () -> route(plan, grounded, brief.travelMode()));
 
-        return assemble(plan, routed, brief.location(), deadline);
+        return assemble(plan, routed);
     }
 
     // Curator - 비운 자리는 코드가 채운다 (7-3)
@@ -228,7 +225,7 @@ public class AiCoursePipeline {
     /**
      * 라우팅 결과와, 합성 id로 원래 장소를 되찾기 위한 색인.
      *
-     * <p>{@code RoutePlace}는 이름·좌표만 나르고 주소·URL·{@code source}를 버리므로, 배치가
+     * <p>{@code RoutePlace}는 이름·좌표만 나르고 주소·{@code source}를 버리므로, 배치가
      * 끝난 뒤 {@link GroundedPlace}로 되돌릴 길이 필요하다. {@code GroundedPlace}에 안정 식별자가
      * 없어 <b>파이프라인이 만들어 주는 수밖에 없다.</b>
      */
@@ -281,44 +278,16 @@ public class AiCoursePipeline {
             .orElse(null);
     }
 
-    // PlaceUrlEnricher - 평평하게 폈다가 인덱스로 되돌린다
+    // 조립 - 합성 id 로 원래 장소를 되찾는다
 
-    /**
-     * URL을 보강하고 최종 초안으로 조립한다.
-     *
-     * <p>{@code PlaceUrlEnricher}가 day/슬롯 구조가 아니라 <b>평평한 리스트</b>를 받는 이유는
-     * 남은 예산 안에서 부를 수 있는 만큼만 부르는 것이 그쪽의 관심사이고, 구조는 그쪽이 알 필요가
-     * 없기 때문이다. 대신 <b>같은 크기·같은 순서로 돌려주는 것이 계약</b>이라 인덱스로 원자리에
-     * 되돌릴 수 있다.
-     */
-    private AiCourseDraft assemble(PlannerPlan plan, Routed routed, String location,
-        CourseDeadline deadline) {
-
-        List<GroundedPlace> flat = new ArrayList<>();
-        for (RoutedDay day : routed.days()) {
-            for (RoutedPlace place : day.places()) {
-                flat.add(routed.byId().get(place.place().id()));
-            }
-        }
-
-        List<GroundedPlace> enriched = timed(PipelineStage.URL_ENRICH,
-            () -> placeUrlEnricher.enrich(location, flat, deadline));
-
-        if (enriched == null || enriched.size() != flat.size()) {
-            // 계약 위반이다. 여기서 예외를 올리면 URL 이라는 부가 정보 때문에 코스가 통째로
-            // 죽으므로, 보강 전 목록으로 되돌아간다 - placeUrl 은 절대 hard fail 이 아니다.
-            log.error("URL 보강 결과의 크기가 입력과 다르다({} -> {}) - 보강 전 목록을 쓴다",
-                flat.size(), enriched == null ? "null" : enriched.size());
-            enriched = flat;
-        }
-
+    /** 라우팅 결과에 합성 id 로 원래 {@link GroundedPlace}를 붙여 최종 초안으로 조립한다. */
+    private AiCourseDraft assemble(PlannerPlan plan, Routed routed) {
         List<AiCourseDay> days = new ArrayList<>(routed.days().size());
-        int cursor = 0;
         for (RoutedDay day : routed.days()) {
             List<AiCoursePlace> places = new ArrayList<>(day.places().size());
             for (RoutedPlace place : day.places()) {
-                places.add(new AiCoursePlace(enriched.get(cursor++), place.startTime(),
-                    place.stayMinutes()));
+                places.add(new AiCoursePlace(routed.byId().get(place.place().id()),
+                    place.startTime(), place.stayMinutes()));
             }
             days.add(new AiCourseDay(day.day(), day.startTime(), day.endTime(), places));
         }

@@ -15,7 +15,7 @@ package backend.yourtrip.global.ai.grounding;
  *
  * <p><b>{@code source} 태그를 두지 않는다.</b> 카카오 검증 경로에서만 나오므로 출처가 항상
  * {@code SUGGESTED}다. 상수인 축을 태그로 두면 대시보드를 읽는 사람이 "왜 나머지는 항상 0인가"를
- * 되짚게 된다(5-6이 {@code PlaceUrlOutcome}을 따로 만든 것과 같은 판단).
+ * 되짚게 된다.
  */
 public enum GroundingRelaxation {
 

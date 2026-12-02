@@ -16,7 +16,6 @@ import backend.yourtrip.global.ai.candidate.TourApiSource;
 import backend.yourtrip.global.ai.config.AiCourseProperties;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
 import backend.yourtrip.global.ai.grounding.GroundingStage;
-import backend.yourtrip.global.ai.grounding.PlaceUrlEnricher;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.prompt.PromptLoader;
 import backend.yourtrip.global.ai.route.RouteOptimizer;
@@ -223,7 +222,6 @@ class AiCourseDayShapeProbeTest {
             new CuratorAgent(llmClient, promptLoader, metrics, Runnable::run),
             new GroundingStage(kakaoClient, metrics, Runnable::run),
             new RouteOptimizer(),
-            new PlaceUrlEnricher(kakaoClient, metrics, Runnable::run),
             metrics,
             // 예산을 넉넉히 준다 — 여기서 재려는 것은 지연이 아니라 하루의 모양이라,
             // 데드라인에 걸려 단계가 잘리면 관측 대상 자체가 사라진다.

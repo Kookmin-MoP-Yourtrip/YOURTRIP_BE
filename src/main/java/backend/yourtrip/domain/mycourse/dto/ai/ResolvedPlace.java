@@ -19,12 +19,11 @@ public record ResolvedPlace(
     LocalTime startTime,
     Double latitude,
     Double longitude,
-    String placeUrl,
     String placeLocation
 ) {
 
     /** 카카오 매칭에 실패한 장소. AI가 준 이름과 시간만 남기고 좌표는 비운다. */
     public static ResolvedPlace unverified(String placeName, LocalTime startTime) {
-        return new ResolvedPlace(placeName, startTime, null, null, null, null);
+        return new ResolvedPlace(placeName, startTime, null, null, null);
     }
 }

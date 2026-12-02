@@ -147,18 +147,6 @@ class GroundingStageTest {
         }
 
         @Test
-        @DisplayName("승계한 장소는 URL 이 비어 5-10 의 보강 대상이 된다")
-        void inheritedPlaceNeedsUrl() {
-            List<GroundedDay> days = stage.ground("경주",
-                List.of(curated(fromList(0, "커피플레이스"))),
-                poolWith(seededCafe("커피플레이스", "경북 경주시 포석로 1080")),
-                CourseDeadline.unbounded());
-
-            assertThat(days.get(0).slots().get(0).preferred().orElseThrow().needsPlaceUrl())
-                .isTrue();
-        }
-
-        @Test
         @DisplayName("listIndex 가 범위를 벗어나면 카카오 검증 경로로 간다 — 버리지 않는다")
         void outOfRangeIndexFallsBackToLookup() {
             when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
@@ -192,8 +180,8 @@ class GroundingStageTest {
     class SuggestedVerification {
 
         @Test
-        @DisplayName("검증에 성공하면 좌표와 함께 place_url 도 승계한다")
-        void inheritsPlaceUrlOnHit() {
+        @DisplayName("검증에 성공하면 카카오 응답의 이름·좌표로 SUGGESTED 장소가 된다")
+        void resolvesCoordinatesOnHit() {
             when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
                 .thenReturn(new PlaceLookup.Found(document("황남빵", "129.21", "35.83")));
 
@@ -201,9 +189,10 @@ class GroundingStageTest {
                     CandidatePool.empty(), CourseDeadline.unbounded())
                 .get(0).slots().get(0).preferred().orElseThrow();
 
-            // 같은 장소를 5-10 이 다시 부르지 않게 하기 위한 승계다.
-            assertThat(place.placeUrl()).isEqualTo("http://place.map.kakao.com/1");
-            assertThat(place.needsPlaceUrl()).isFalse();
+            assertThat(place.name()).isEqualTo("황남빵");
+            assertThat(place.longitude()).isEqualTo(129.21);
+            assertThat(place.latitude()).isEqualTo(35.83);
+            assertThat(place.source()).isEqualTo(CandidateSourceType.SUGGESTED);
         }
 
         @Test
