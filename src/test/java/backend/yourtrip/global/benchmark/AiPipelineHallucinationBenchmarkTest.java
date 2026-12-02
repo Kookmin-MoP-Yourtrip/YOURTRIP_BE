@@ -542,7 +542,8 @@ class AiPipelineHallucinationBenchmarkTest {
         System.out.printf("  ※ SEEDED·LISTED 의 NO_RESULT 는 환각이 아니라 카카오 커버리지 구멍이다 —%n");
         System.out.printf("     그 후보는 카카오를 거치지 않고 네이버·TourAPI 응답을 승계해 실좌표와 함께%n");
         System.out.printf("     코스에 실린다(GroundingStage.resolve 의 inherit 분기, 호출 0회·무조건 HIT).%n");
-        System.out.printf("     baseline 에서 NO_RESULT 는 좌표 없음이었지만 여기서는 카카오 링크만 없다.%n");
+        System.out.printf("     baseline 에서 NO_RESULT 는 좌표 없음이었지만 여기서는 카카오 검색 결과가 없다는 뜻일 뿐이다 —%n");
+        System.out.printf("     좌표는 있고, placeUrl 은 HIT 여부와 무관하게 AI 장소에 싣지 않는다.%n");
         System.out.printf("  ※ baseline 과 직접 비교할 수 있는 것은 SUGGESTED 뿐이다 — 목록 밖에서 나온%n");
         System.out.printf("     이름이라 단일 호출과 성격이 같다. 나머지는 후보 공급의 덮개를 재는 값이다.%n");
     }
