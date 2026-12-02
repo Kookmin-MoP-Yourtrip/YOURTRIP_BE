@@ -45,8 +45,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
  * 재디스패치를 타는 세 테스트가 모두 실패했다). 근거: {@code docs/tasks/ai-bulkhead-loadtest/measurement.md} 8절
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-    "ai.course.admission.max-work-units=4",
-    "ai.course.admission.max-requests=1"
+    "ai.course.request-pool.size=1"
 })
 @ActiveProfiles("test")
 class AiCourseAsyncDispatchTest {
@@ -115,8 +114,8 @@ class AiCourseAsyncDispatchTest {
     }
 
     @Test
-    @DisplayName("입구에서 거절된 요청은 전용 풀을 거치지 않고 429 와 Retry-After 로 나간다")
-    void admissionRejectionKeepsRetryAfter() throws Exception {
+    @DisplayName("요청 풀이 가득 차면 넘친 요청은 429 와 Retry-After 로 나간다")
+    void poolSaturationKeepsRetryAfter() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         given(aiCoursePipeline.generate(any(CourseBrief.class)))

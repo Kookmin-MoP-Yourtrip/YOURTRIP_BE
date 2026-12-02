@@ -2,8 +2,6 @@ package backend.yourtrip.global.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import backend.yourtrip.domain.mycourse.dto.request.AICourseCreateRequest;
-import backend.yourtrip.global.ai.AiCourseAdmission;
 import java.io.IOException;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -16,86 +14,48 @@ import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
 
 /**
- * AI 입장 총량(LLM 작업 자리)과 다른 설정 사이의 부등식을 고정한다 (#178, #200).
+ * AI 실행기 크기와 다른 설정 사이의 부등식을 고정한다 (#178, 입장 제한 제거 이후).
  *
- * <p>입장은 요청마다 자리 {@code 1 + 일수}개를 떼고, 자리는 요청이 끝날 때 돌아온다. 예산을 넘긴 호출은
- * 에이전트가 취소(인터럽트)하므로(#176) 총량은 "지금 실행기에 올라가 있는 AI 작업 수의 상한"이다. 이 값이 맞물려야 하는 곳이 셋이다.
+ * <p>입장 제한이 없어 요청이 몰리면 LLM 호출이 {@code aiAgentExecutor}에 쌓일 수 있다. 그때 안전한 것은 풀이 가득 찼을 때
+ * {@code AbortPolicy}로 거절돼 에이전트가 해당 day(또는 Planner)를 폴백으로 처리하는 구조이고, 이 테스트는 그 전제가 되는
+ * 값들을 묶는다.
  * <ol>
- *   <li><b>총량 ≤ {@code aiAgentExecutor} 스레드</b> — 큐가 쌓이지 않으니 큐가 차야 발동하는
- *       {@code CallerRunsPolicy}(요청 스레드가 LLM 을 직접 실행 — 서비스 전체 장애의 원인)가 발동할 수 없다.
- *       요청 수로 세던 때(#178)는 "입장 4 × 최대 5일"로 따졌고 좀비 작업은 이 부등식 밖이었다</li>
- *   <li><b>가장 긴 요청의 자리 ≤ 총량</b> — 넘으면 그 요청은 영원히 입장하지 못하는데 응답은 재시도하라는 429 다.
- *       일수 상한 검증이 400 으로 먼저 막아야 한다</li>
- *   <li><b>요청 수 상한 &lt; Tomcat 워커</b> — 작업 자리는 LLM 호출이 끝나면 돌아오지만 요청은 그 뒤 그라운딩·경로
- *       동안에도 워커를 쥔다. 그래서 동시 요청 수는 자리에서 유도되지 않고 요청 전체 수명 동안 쥐는 별도 상한
- *       ({@code max-requests})이 묶는다. AI 요청이 워커를 모두 쥐면 다른 API 가 막힌다(벌크헤드)</li>
- *   <li><b>요청 수 상한 ≥ 총량 ÷ 가장 짧은 요청의 자리</b> — 요청 수 상한이 작업 자리보다 먼저 걸리면 슬롯이 남아도
- *       1일 요청을 돌려보내 #200 의 목적(짧은 요청으로 남는 슬롯을 채운다)이 무너진다</li>
+ *   <li><b>요청 풀은 큐가 없다</b> — 큐가 있으면 풀에 들어가기 전의 대기가 예산 시계 밖에서 생겨 응답 최대 시간이 늘어난다</li>
+ *   <li><b>LLM·요청 풀의 거부 정책은 {@code AbortPolicy}</b> — {@code CallerRunsPolicy}면 요청 스레드가 LLM 호출을 직접
+ *       돌려 서비스 전체 장애로 번진다(#178)</li>
  * </ol>
  *
- * <p>값은 운영과 같은 {@code application.yml}(입장·슬롯)과 {@code application-prod.yml}(Tomcat)에서 읽는다 —
- * 다른 프로필 파일들은 이 키들을 덮어쓰지 않는다. 하나만 바꾸면 이 테스트가 깨져 나머지를 함께 보라고 알린다.
+ * <p>요청 풀 크기와 Tomcat 워커 수는 묶지 않는다 — 요청은 비동기 디스패치로 워커를 제출 직후 반납하므로(
+ * {@code AiCourseAsyncDispatchTest}) 풀이 가득 차도 워커를 쥐지 않는다. 값은 운영과 같은 {@code application.yml}에서 읽는다. 하나만 바꾸면 이 테스트가
+ * 깨져 나머지를 함께 보라고 알린다.
  */
 class AiExecutorCapacityInvariantTest {
 
     @Test
-    @DisplayName("입장 총량은 aiAgentExecutor 스레드 수를 넘지 않는다")
-    void workUnitsFitInAgentExecutorThreads() throws IOException {
-        Binder binder = binderOf("application.yml");
-        int maxWorkUnits = maxWorkUnits(binder);
-        int maxConcurrentCalls = binder.bind("llm.max-concurrent-calls", Integer.class).get();
-        int executorThreads = AsyncConfig.agentExecutorFor(maxConcurrentCalls).getMaxPoolSize();
-
-        assertThat(maxWorkUnits)
-            .as("입장 총량 %d 가 실행기 스레드 %d개(슬롯 %d × %d)를 넘는다",
-                maxWorkUnits, executorThreads, maxConcurrentCalls, AsyncConfig.THREADS_PER_PERMIT)
-            .isLessThanOrEqualTo(executorThreads);
-    }
-
-    @Test
-    @DisplayName("가장 긴 일정의 요청도 총량 안에 들어간다 — 못 들어가면 영원히 429 다")
-    void longestRequestFitsInWorkUnits() throws IOException {
-        int maxWorkUnits = maxWorkUnits(binderOf("application.yml"));
-        int longest = AiCourseAdmission.unitsFor(AICourseCreateRequest.MAX_TRIP_DAYS);
-
-        assertThat(longest)
-            .as("최대 %d일 요청의 자리 %d 가 입장 총량 %d 를 넘는다",
-                AICourseCreateRequest.MAX_TRIP_DAYS, longest, maxWorkUnits)
-            .isLessThanOrEqualTo(maxWorkUnits);
-    }
-
-    @Test
-    @DisplayName("요청 수 상한은 운영 Tomcat 워커 수보다 적다 — 후속 단계가 멈춰도 AI 요청이 워커를 다 쥐지 못한다")
-    void requestCapBelowTomcatWorkers() throws IOException {
-        int maxRequests = maxRequests(binderOf("application.yml"));
-        int tomcatWorkers = binderOf("application-prod.yml")
-            .bind("server.tomcat.threads.max", Integer.class).get();
-
-        assertThat(maxRequests)
-            .as("AI 요청 %d건이 Tomcat 워커 %d개를 다 쥘 수 있다", maxRequests, tomcatWorkers)
-            .isLessThan(tomcatWorkers);
-    }
-
-    @Test
-    @DisplayName("요청 수 상한은 작업 자리보다 먼저 걸리지 않는다 — 1일 요청만 와도 총량을 다 쓸 수 있다")
-    void requestCapDoesNotUndercutWorkUnits() throws IOException {
-        Binder binder = binderOf("application.yml");
-        int maxRequests = maxRequests(binder);
-        int byUnits = maxWorkUnits(binder) / AiCourseAdmission.unitsFor(1);
-
-        assertThat(maxRequests)
-            .as("요청 수 상한 %d 가 자리로 받을 수 있는 1일 요청 %d건보다 작다", maxRequests, byUnits)
-            .isGreaterThanOrEqualTo(byUnits);
-    }
-
-    @Test
-    @DisplayName("전용 요청 풀은 요청 수 상한만큼 스레드를 갖는다 — 입장한 요청이 풀 앞에서 기다리지 않는다")
-    void requestExecutorMatchesRequestCap() throws IOException {
-        int maxRequests = maxRequests(binderOf("application.yml"));
-        var executor = AsyncConfig.requestExecutorFor(maxRequests);
+    @DisplayName("요청 풀은 설정한 크기만큼 스레드를 갖고 큐가 없으며 넘친 요청을 거부한다")
+    void requestExecutorHasNoQueueAndAborts() throws IOException {
+        int poolSize = requestPoolSize(binderOf("application.yml"));
+        var executor = AsyncConfig.requestExecutorFor(poolSize);
         try {
-            assertThat(executor.getMaxPoolSize()).isEqualTo(maxRequests);
-            assertThat(executor.getCorePoolSize()).isEqualTo(maxRequests);
+            assertThat(executor.getCorePoolSize()).isEqualTo(poolSize);
+            assertThat(executor.getMaxPoolSize()).isEqualTo(poolSize);
+            assertThat(executor.getThreadPoolExecutor().getQueue().remainingCapacity()).isZero();
+            assertThat(executor.getThreadPoolExecutor().getRejectedExecutionHandler())
+                .isInstanceOf(java.util.concurrent.ThreadPoolExecutor.AbortPolicy.class);
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("LLM 실행기는 슬롯 수의 배수 스레드를 갖고 넘친 호출을 거부한다 — CallerRuns 가 아니다")
+    void agentExecutorAbortsWhenFull() throws IOException {
+        int slots = binderOf("application.yml").bind("llm.max-concurrent-calls", Integer.class).get();
+        var executor = AsyncConfig.agentExecutorFor(slots);
+        try {
+            assertThat(executor.getMaxPoolSize()).isEqualTo(slots * AsyncConfig.THREADS_PER_PERMIT);
+            assertThat(executor.getThreadPoolExecutor().getRejectedExecutionHandler())
+                .isInstanceOf(java.util.concurrent.ThreadPoolExecutor.AbortPolicy.class);
         } finally {
             executor.shutdown();
         }
@@ -111,12 +71,8 @@ class AiExecutorCapacityInvariantTest {
         assertThat(asyncTimeout).isGreaterThan(budget).isLessThan(60_000L);
     }
 
-    private static int maxRequests(Binder binder) {
-        return binder.bind("ai.course.admission.max-requests", Integer.class).get();
-    }
-
-    private static int maxWorkUnits(Binder binder) {
-        return binder.bind("ai.course.admission.max-work-units", Integer.class).get();
+    private static int requestPoolSize(Binder binder) {
+        return binder.bind("ai.course.request-pool.size", Integer.class).get();
     }
 
     private static Binder binderOf(String resource) throws IOException {

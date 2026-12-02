@@ -13,9 +13,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import backend.yourtrip.domain.uploadcourse.entity.enums.KeywordType;
-import backend.yourtrip.global.ai.AiCourseAdmission;
 import backend.yourtrip.global.ai.AiCourseMetrics;
-import backend.yourtrip.global.ai.config.AiAdmissionProperties;
 import backend.yourtrip.global.ai.CourseDeadline;
 import backend.yourtrip.global.ai.agent.CuratorAgent;
 import backend.yourtrip.global.ai.agent.DefaultPlannerPlans;

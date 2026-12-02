@@ -42,7 +42,7 @@ import org.springframework.stereotype.Service;
  * <ul>
  *   <li>풀이 가득 차면 <b>예약 단계에서</b> 거절하고, 호출한 워커에서 바로 503({@link MailErrorCode#MAIL_BUSY}) +
  *       {@code Retry-After}를 던진다. 제출이 아니라 예약에서 거절하는 이유는 {@link MailReservation} 참고 — 호출자가
- *       번호를 저장하기 전에 거절해야 이미 접수된 이전 메일이 버려지지 않는다. 구조는 {@code AiCourseAdmission}과 같다</li>
+ *       번호를 저장하기 전에 거절해야 이미 접수된 이전 메일이 버려지지 않는다. 구조는 예전 AI 코스 입장 제한(#192)과 같았다</li>
  *   <li>{@code @Async}를 쓰지 않는 이유: 거절 처리가 프록시 뒤에 숨어 코드에 드러나지 않고, 같은 클래스 안 호출에는
  *       적용되지 않으며, 단위 테스트에서 동기 실행으로 바꾸기 번거롭다. 생성자로 받은 {@link Executor}에 직접 제출한다</li>
  * </ul>

@@ -44,10 +44,8 @@ public record AICourseCreateRequest(
      * 몇 건만으로 {@code aiAgentExecutor}가 넘쳐 요청 스레드가 LLM 을 직접 부르는 경로가 살아났다.
      * 값의 근거(단일 요청 지연 실측)는 {@code docs/tasks/ai-course-day-limit/README.md}.
      *
-     * <p>입장이 작업 자리 단위가 된 뒤(#200)에는 실행기를 지키는 일은 입장 총량이 맡고, 이 상한은 <b>요청 하나가
-     * 슬롯을 한 바퀴에 쓰는 크기</b>(5일까지 Curator 슬롯 대기 0)와 <b>총량 안에 들어가는 크기</b>를 지킨다. 총량보다
-     * 큰 요청은 영원히 입장하지 못하는데 응답은 재시도하라는 429 라서, 그 경우를 여기서 400으로 먼저 막아야 한다
-     * ({@code AiExecutorCapacityInvariantTest}).
+     * <p>입장 제한이 없어진 뒤에는 이 상한이 <b>요청 하나가 슬롯을 한 바퀴에 쓰는 크기</b>(5일까지 Curator 슬롯 대기 0)를
+     * 지킨다. 일수가 늘면 Curator 호출 수와 그에 비례한 슬롯 점유가 함께 늘어, 몰릴 때 폴백으로 떨어지는 칸도 늘기 때문이다.
      */
     public static final int MAX_TRIP_DAYS = 5;
 

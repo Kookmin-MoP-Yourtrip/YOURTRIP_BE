@@ -16,6 +16,6 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration
 @EnableConfigurationProperties({AiLlmProperties.class, AiCourseProperties.class,
-    AiAdmissionProperties.class})
+    AiRequestPoolProperties.class})
 public class AiConfig {
 }

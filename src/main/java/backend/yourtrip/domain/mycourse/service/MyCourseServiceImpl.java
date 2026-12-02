@@ -35,7 +35,7 @@ import backend.yourtrip.domain.uploadcourse.entity.UploadCourse;
 import backend.yourtrip.domain.uploadcourse.repository.UploadCourseRepository;
 import backend.yourtrip.domain.user.entity.User;
 import backend.yourtrip.domain.user.service.UserService;
-import backend.yourtrip.global.ai.AiCourseAdmission;
+import backend.yourtrip.global.ai.AiRequestDispatcher;
 import backend.yourtrip.global.ai.pipeline.AiCourseDraft;
 import backend.yourtrip.global.ai.pipeline.AiCoursePipeline;
 import backend.yourtrip.global.ai.pipeline.CourseBrief;
@@ -72,8 +72,7 @@ public class MyCourseServiceImpl implements MyCourseService {
     private final S3Service s3Service;
     private final CloudFrontService cloudFrontService;
     private final AiCoursePipeline aiCoursePipeline;
-    private final AiCourseAdmission aiCourseAdmission;
-    private final Executor aiRequestExecutor;
+    private final AiRequestDispatcher aiRequestDispatcher;
 
     private final TravelCourseRepository travelCourseRepository;
     private final DayScheduleRepository dayScheduleRepository;
@@ -521,12 +520,9 @@ public class MyCourseServiceImpl implements MyCourseService {
      * ({@code AI_GROUNDING_FAILED} 503 / 예산 소진이면 {@code AI_COURSE_TIMEOUT} 504),
      * 나머지는 파이프라인 내부에서 degrade로 흡수된다.
      *
-     * <p><b>파이프라인만 입장 제한({@link AiCourseAdmission})으로 감싼다</b>(#192). 자리가 없으면
-     * 기다리지 않고 {@code AI_COURSE_BUSY}(429)로 거절한다. 저장은 LLM을 쓰지 않는 짧은 트랜잭션이라
-     * 자리를 쥐지 않는다.
-     *
-     * <p><b>입장 판정과 현재 사용자 확보는 Tomcat 워커에서, 나머지는 {@code aiRequestExecutor}에서 돈다.</b>
-     * 넘친 요청은 전용 풀에 들어가지 않고 여기서 바로 429 가 된다. 워커는 제출 직후 반납되고 응답은 재디스패치로 나간다.
+     * <p><b>파이프라인은 전용 요청 풀({@link AiRequestDispatcher})에서 돌고, 풀이 가득 찼을 때만</b>
+     * {@code AI_COURSE_BUSY}(429)로 거절한다. 입장 제한은 없다 — 몰린 요청은 받아들여 LLM 슬롯 대기와 폴백으로 흡수한다.
+     * 저장은 LLM을 쓰지 않는 짧은 트랜잭션이라 풀 밖에서 한다. 워커는 제출 직후 반납되고 응답은 재디스패치로 나간다.
      */
     @Override
     public CompletableFuture<AICourseCreateResponse> createAICourse(AICourseCreateRequest request) {
@@ -538,10 +534,8 @@ public class MyCourseServiceImpl implements MyCourseService {
             (int) ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
 
         //파이프라인 실행 (외부 I/O — 여기까지가 트랜잭션 밖이다)
-        // 입장은 LLM 작업 자리 1 + days 개 단위다(#200). 예산을 넘긴 호출은 에이전트가 취소(인터럽트)하므로
-        // 자리는 요청이 끝날 때 한꺼번에 돌려줘도 실제 LLM 작업량과 어긋나지 않는다.
-        return aiCourseAdmission.admitAsync(days, () -> aiCoursePipeline.generate(
-                CourseBrief.of(request.location(), days, request.keywords())), aiRequestExecutor)
+        return aiRequestDispatcher.dispatch(() -> aiCoursePipeline.generate(
+                CourseBrief.of(request.location(), days, request.keywords())))
             .thenApply(draft -> {
                 //저장 (짧은 트랜잭션) — 리스트 순서가 곧 동선 순서이므로 변환기가 순서를 보존한다
                 Long courseId = aiCoursePersister.save(request, draft.title(),
