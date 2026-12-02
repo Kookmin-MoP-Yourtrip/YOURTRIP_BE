@@ -254,4 +254,95 @@ class DeterministicCurationTest {
             assertThat(filled.get(0).slots().get(0).choices()).isEmpty();
         }
     }
+
+    @Nested
+    @DisplayName("슬롯 간 중복 없는 분배")
+    class DistributesWithoutDuplicates {
+
+        private List<String> names(CuratedSlot slot) {
+            return slot.choices().stream().map(CuratedPlace::placeName).toList();
+        }
+
+        @Test
+        @DisplayName("같은 종류의 빈 슬롯 3개가 서로 다른 1순위를 받는다 — 3일 기본 플랜이 3곳으로 줄던 결함")
+        void sameTypeSlotsGetDistinctFirstChoices() {
+            CandidatePool pool = new CandidatePool(List.of(
+                new CandidateSlot(1, SlotType.ATTRACTION, attractions()),
+                new CandidateSlot(2, SlotType.ATTRACTION, attractions()),
+                new CandidateSlot(3, SlotType.ATTRACTION, attractions())));
+            List<CuratedDay> curated = new ArrayList<>();
+            for (int day = 1; day <= 3; day++) {
+                curated.addAll(emptyDay(day, SlotType.ATTRACTION));
+            }
+
+            List<CuratedDay> filled = fill(curated, pool);
+
+            List<String> firsts = filled.stream()
+                .map(d -> d.slots().get(0).choices().get(0).placeName()).toList();
+            assertThat(firsts).containsExactly("A", "B", "C");
+        }
+
+        @Test
+        @DisplayName("한 후보는 한 슬롯에만 들어간다 — 예비 후보까지 전 슬롯에 걸쳐 겹치지 않는다")
+        void noCandidateAppearsTwice() {
+            CandidatePool pool = new CandidatePool(List.of(
+                new CandidateSlot(1, SlotType.ATTRACTION, attractions()),
+                new CandidateSlot(2, SlotType.ATTRACTION, attractions())));
+            List<CuratedDay> curated = new ArrayList<>();
+            curated.addAll(emptyDay(1, SlotType.ATTRACTION));
+            curated.addAll(emptyDay(2, SlotType.ATTRACTION));
+
+            List<String> all = fill(curated, pool).stream()
+                .flatMap(d -> d.slots().stream()).flatMap(s -> names(s).stream()).toList();
+
+            assertThat(all).doesNotHaveDuplicates();
+        }
+
+        @Test
+        @DisplayName("후보가 모자라면 라운드가 먼저 모든 슬롯의 1순위를 채운다")
+        void shallowPoolServesEverySlotBeforeBackups() {
+            CandidatePool pool = new CandidatePool(List.of(
+                new CandidateSlot(1, SlotType.ATTRACTION, attractions().subList(0, 3))));
+            List<CuratedDay> curated = emptyDay(1,
+                SlotType.ATTRACTION, SlotType.ATTRACTION, SlotType.ATTRACTION);
+
+            List<CuratedDay> filled = fill(curated, pool);
+
+            assertThat(filled.get(0).slots()).allSatisfy(
+                slot -> assertThat(slot.choices()).hasSize(1));
+        }
+
+        @Test
+        @DisplayName("Curator 가 이미 고른 후보는 폴백이 다시 주지 않는다")
+        void excludesCuratorChoices() {
+            CandidatePool pool = new CandidatePool(List.of(
+                new CandidateSlot(1, SlotType.ATTRACTION, attractions())));
+            List<CuratedDay> curated = List.of(new CuratedDay(1, List.of(
+                new CuratedSlot(SlotType.ATTRACTION,
+                    List.of(new CuratedPlace(CandidateSourceType.SEEDED, 0, "A"))),
+                new CuratedSlot(SlotType.ATTRACTION, List.of()))));
+
+            List<CuratedDay> filled = fill(curated, pool);
+
+            assertThat(names(filled.get(0).slots().get(1))).doesNotContain("A").startsWith("B");
+        }
+
+        @Test
+        @DisplayName("건너뛰어도 listIndex 는 목록의 원래 위치다")
+        void listIndexSurvivesSkipping() {
+            CandidatePool pool = new CandidatePool(List.of(
+                new CandidateSlot(1, SlotType.ATTRACTION, attractions())));
+            List<CuratedDay> curated = emptyDay(1, SlotType.ATTRACTION, SlotType.ATTRACTION);
+
+            List<CuratedDay> filled = fill(curated, pool);
+
+            assertThat(filled.get(0).slots().get(1).choices())
+                .extracting(CuratedPlace::listIndex).startsWith(1);
+        }
+
+        private List<PlaceCandidate> attractions() {
+            return List.of(seeded("A", 1), seeded("B", 2), seeded("C", 3), seeded("D", 4),
+                seeded("E", 5), seeded("F", 6), seeded("G", 7), seeded("H", 8), seeded("I", 9));
+        }
+    }
 }

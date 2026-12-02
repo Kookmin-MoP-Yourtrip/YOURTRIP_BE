@@ -1,12 +1,15 @@
 package backend.yourtrip.global.ai.pipeline;
 
+import backend.yourtrip.global.ai.candidate.CandidateMatcher;
 import backend.yourtrip.global.ai.candidate.CandidatePool;
 import backend.yourtrip.global.ai.candidate.PlaceCandidate;
 import backend.yourtrip.global.ai.route.SlotType;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -71,11 +74,25 @@ public final class DeterministicCuration {
     }
 
     /**
-     * 선택이 비어 있는 슬롯만 후보 목록 상위 {@value #MAX_CHOICES}개로 채운다.
+     * 선택이 비어 있는 슬롯만 후보 목록에서 채우되, <b>한 후보를 한 슬롯에만</b> 준다.
      *
-     * <p>목록 순서를 그대로 쓰는 것이 이 함수의 전부다 — 5-8이 이미 사전식으로 정렬해
-     * 시드 그룹을 앞에 뒀으므로, 상위 N개를 자르면 자연히 인기 후보가 온다. 여기서 다시
-     * 점수를 매기면 <b>정렬 규칙이 두 곳으로 갈린다</b>.
+     * <p>목록 순서를 그대로 쓰는 것은 그대로다 — 5-8이 이미 사전식으로 정렬해 시드 그룹을 앞에
+     * 뒀으므로 앞에서부터 고르면 자연히 인기 후보가 온다. 여기서 다시 점수를 매기면 <b>정렬 규칙이
+     * 두 곳으로 갈린다</b>.
+     *
+     * <h3>왜 슬롯마다 상위 3개를 독립적으로 자르면 안 되는가</h3>
+     * 후보 풀은 (day, 슬롯 종류) 단위라 같은 종류의 슬롯은 같은 목록을 본다(전 day 가 같은 권역이면
+     * day 가 달라도 그렇다). 각자 상위 3개를 가져가면 <b>모든 슬롯의 1순위가 같은 후보</b>가 되고,
+     * {@code GroundingStage} 가 전 day 중복 제거로 첫 슬롯만 남기고 나머지를 죽인다 — 3일 기본 플랜이
+     * 15칸이 아니라 3곳짜리 코스가 되는 결함이었다.
+     *
+     * <h3>분배 방식</h3>
+     * 빈 슬롯 전체가 {@code used} 집합 하나를 공유하고, <b>라운드 단위</b>로 돈다. 1라운드에서 모든
+     * 슬롯이 자기 1순위(이미 쓰인 후보는 건너뜀)를 받고, 2라운드부터 예비 후보를 받는다. 중복을 막는
+     * 것은 {@code used} 집합이고 라운드는 <b>후보가 모자랄 때 누가 먼저 가져가는가</b>만 정한다 —
+     * 라운드가 없으면 앞 슬롯이 예비 후보까지 다 가져가 뒤 슬롯이 1순위조차 못 받는다. 키는
+     * {@code GroundingStage} 와 같은 {@link CandidateMatcher#dedupeKey} 라야 이쪽에서 겹치지 않다고
+     * 본 것이 저쪽에서 겹쳐 죽는 일이 없다. Curator 가 이미 고른 후보도 {@code used} 로 시작한다.
      *
      * @param curated Curator 결과. 자리 구성은 이미 확정돼 있고 일부 자리의 선택이 비어 있다
      * @param pool    후보 풀. {@code null}이거나 비어 있으면 채울 것이 없어 입력이 그대로 나온다
@@ -87,9 +104,27 @@ public final class DeterministicCuration {
         }
         CandidatePool candidatePool = pool == null ? CandidatePool.empty() : pool;
 
+        Set<String> used = new HashSet<>();
+        List<SlotFill> fills = new ArrayList<>();
+        for (CuratedDay day : curated) {
+            for (CuratedSlot slot : day.slots()) {
+                if (slot.choices().isEmpty()) {
+                    fills.add(new SlotFill(day.day(), slot.slotType(), candidatePool));
+                } else {
+                    markUsed(used, candidatePool, day.day(), slot);
+                }
+            }
+        }
+
+        for (int round = 0; round < MAX_CHOICES; round++) {
+            for (SlotFill fill : fills) {
+                fill.takeNext(used);
+            }
+        }
+
         Map<SlotFillOutcome, Integer> counts = new EnumMap<>(SlotFillOutcome.class);
         List<CuratedDay> result = new ArrayList<>(curated.size());
-
+        int next = 0;
         for (CuratedDay day : curated) {
             List<CuratedSlot> slots = new ArrayList<>(day.slots().size());
             for (CuratedSlot slot : day.slots()) {
@@ -98,7 +133,7 @@ public final class DeterministicCuration {
                     slots.add(slot);
                     continue;
                 }
-                CuratedSlot filled = fillSlot(day.day(), slot.slotType(), candidatePool);
+                CuratedSlot filled = new CuratedSlot(slot.slotType(), fills.get(next++).choices);
                 count(counts, filled.choices().isEmpty()
                     ? SlotFillOutcome.UNFILLED : SlotFillOutcome.FALLBACK);
                 slots.add(filled);
@@ -108,27 +143,55 @@ public final class DeterministicCuration {
 
         Filled filled = new Filled(result, counts);
         if (filled.fallbackSlots() > 0) {
-            log.warn("Curator 가 비운 슬롯 {}개를 후보 목록 상위 {}개로 채웠다 (ROADMAP 7-3). 집계: {}",
-                filled.fallbackSlots(), MAX_CHOICES, counts);
+            log.warn("Curator 가 비운 슬롯 {}개를 후보 목록에서 중복 없이 채웠다 (ROADMAP 7-3). 집계: {}",
+                filled.fallbackSlots(), counts);
         }
         return filled;
     }
 
-    private static void count(Map<SlotFillOutcome, Integer> counts, SlotFillOutcome outcome) {
-        counts.merge(outcome, 1, Integer::sum);
+    /** Curator 가 고른 후보 중 목록에서 온 것을 {@code used} 에 올린다 — 폴백이 같은 장소를 또 주지 않게. */
+    private static void markUsed(Set<String> used, CandidatePool pool, int day, CuratedSlot slot) {
+        List<PlaceCandidate> candidates = pool.findOrEmpty(day, slot.slotType()).candidates();
+        for (CuratedPlace choice : slot.choices()) {
+            Integer index = choice.listIndex();
+            // SUGGESTED 는 목록 밖이라 주소를 모른다 — 키를 만들 수 없어 건너뛴다(최선 노력).
+            if (index != null && index >= 0 && index < candidates.size()) {
+                PlaceCandidate candidate = candidates.get(index);
+                used.add(CandidateMatcher.dedupeKey(candidate.name(), candidate.address()));
+            }
+        }
     }
 
-    private static CuratedSlot fillSlot(int day, SlotType slotType, CandidatePool pool) {
-        List<PlaceCandidate> candidates = pool.findOrEmpty(day, slotType).candidates();
-        int limit = Math.min(MAX_CHOICES, candidates.size());
+    /** 빈 슬롯 하나의 진행 상태 — 목록 커서와 지금까지 받은 선택. */
+    private static final class SlotFill {
 
-        List<CuratedPlace> choices = new ArrayList<>(limit);
-        for (int listIndex = 0; listIndex < limit; listIndex++) {
-            // listIndex 는 0-based 리스트 인덱스 그대로여야 한다 — CandidateSlot.at 의 계약이고,
-            // 어긋나면 GroundingStage 가 좌표를 승계하지 못해 이 후보가 SUGGESTED 로 강등된다.
-            PlaceCandidate candidate = candidates.get(listIndex);
-            choices.add(new CuratedPlace(candidate.source(), listIndex, candidate.name()));
+        private final List<PlaceCandidate> candidates;
+        private final List<CuratedPlace> choices = new ArrayList<>(MAX_CHOICES);
+        private int cursor = 0;
+
+        SlotFill(int day, SlotType slotType, CandidatePool pool) {
+            this.candidates = pool.findOrEmpty(day, slotType).candidates();
         }
-        return new CuratedSlot(slotType, choices);
+
+        /** 아직 쓰이지 않은 다음 후보 하나를 받는다. 없으면 아무것도 하지 않는다. */
+        void takeNext(Set<String> used) {
+            if (choices.size() >= MAX_CHOICES) {
+                return;
+            }
+            while (cursor < candidates.size()) {
+                // listIndex 는 0-based 리스트 인덱스 그대로여야 한다 — CandidateSlot.at 의 계약이고,
+                // 어긋나면 GroundingStage 가 좌표를 승계하지 못해 이 후보가 SUGGESTED 로 강등된다.
+                int listIndex = cursor++;
+                PlaceCandidate candidate = candidates.get(listIndex);
+                if (used.add(CandidateMatcher.dedupeKey(candidate.name(), candidate.address()))) {
+                    choices.add(new CuratedPlace(candidate.source(), listIndex, candidate.name()));
+                    return;
+                }
+            }
+        }
+    }
+
+    private static void count(Map<SlotFillOutcome, Integer> counts, SlotFillOutcome outcome) {
+        counts.merge(outcome, 1, Integer::sum);
     }
 }
