@@ -53,7 +53,7 @@ class AiCourseAdmissionTest {
         AiCourseAdmission admission = admissionOf(1);
         AtomicBoolean submitted = new AtomicBoolean();
 
-        assertThatThrownBy(() -> admission.admitAsync(3, lease -> "코스", task -> submitted.set(true)))
+        assertThatThrownBy(() -> admission.admitAsync(3, () -> "코스", task -> submitted.set(true)))
             .isInstanceOf(RetryLaterException.class);
 
         assertThat(submitted).isFalse();
@@ -65,16 +65,16 @@ class AiCourseAdmissionTest {
         AiCourseAdmission admission = admissionOf(4, 1);
         AtomicReference<Runnable> queued = new AtomicReference<>();
 
-        CompletableFuture<String> first = admission.admitAsync(3, lease -> "코스", queued::set);
+        CompletableFuture<String> first = admission.admitAsync(3, () -> "코스", queued::set);
 
-        assertThatThrownBy(() -> admission.admitAsync(3, lease -> "코스", Runnable::run))
+        assertThatThrownBy(() -> admission.admitAsync(3, () -> "코스", Runnable::run))
             .as("앞 요청이 풀에 머무는 동안에는 자리가 없다")
             .isInstanceOf(RetryLaterException.class);
 
         queued.get().run();
 
         assertThat(first.join()).isEqualTo("코스");
-        assertThat(admission.admitAsync(3, lease -> "다음", Runnable::run).join()).isEqualTo("다음");
+        assertThat(admission.admitAsync(3, () -> "다음", Runnable::run).join()).isEqualTo("다음");
     }
 
     @Test
@@ -82,12 +82,12 @@ class AiCourseAdmissionTest {
     void admitAsync_WorkThrows_ReleasesUnits() {
         AiCourseAdmission admission = admissionOf(4, 1);
 
-        CompletableFuture<String> failed = admission.admitAsync(3, lease -> {
+        CompletableFuture<String> failed = admission.admitAsync(3, () -> {
             throw new IllegalStateException("실패");
         }, Runnable::run);
 
         assertThat(failed).isCompletedExceptionally();
-        assertThat(admission.admitAsync(3, lease -> "다음", Runnable::run).join()).isEqualTo("다음");
+        assertThat(admission.admitAsync(3, () -> "다음", Runnable::run).join()).isEqualTo("다음");
     }
 
     @Test
@@ -95,11 +95,11 @@ class AiCourseAdmissionTest {
     void admitAsync_PoolRejects_ReleasesUnitsAndRetryLater() {
         AiCourseAdmission admission = admissionOf(4, 1);
 
-        assertThatThrownBy(() -> admission.admitAsync(3, lease -> "코스", task -> {
+        assertThatThrownBy(() -> admission.admitAsync(3, () -> "코스", task -> {
             throw new RejectedExecutionException("가득 참");
         })).isInstanceOf(RetryLaterException.class);
 
-        assertThat(admission.admitAsync(3, lease -> "다음", Runnable::run).join()).isEqualTo("다음");
+        assertThat(admission.admitAsync(3, () -> "다음", Runnable::run).join()).isEqualTo("다음");
     }
 
     @Test
@@ -107,7 +107,7 @@ class AiCourseAdmissionTest {
     void admit_WithinCapacity_RunsWork() {
         AiCourseAdmission admission = admissionOf(4);
 
-        assertThat(admission.<String>admit(3, lease -> "코스")).isEqualTo("코스");
+        assertThat(admission.<String>admit(3, () -> "코스")).isEqualTo("코스");
         assertThat(count(AiCourseMetrics.ADMISSION_ADMITTED, 3)).isEqualTo(1.0);
     }
 
@@ -118,8 +118,8 @@ class AiCourseAdmissionTest {
         AtomicBoolean secondRan = new AtomicBoolean(false);
 
         // 3일 요청(4자리)이 쥔 동안 남은 2자리로는 2일 요청(3자리)이 들어오지 못한다
-        admission.admit(3, held -> {
-            assertThatThrownBy(() -> admission.admit(2, lease -> {
+        admission.admit(3, () -> {
+            assertThatThrownBy(() -> admission.admit(2, () -> {
                 secondRan.set(true);
                 return null;
             }))
@@ -139,10 +139,10 @@ class AiCourseAdmissionTest {
     void admit_RemainingUnits_AdmitShortRejectLong() {
         AiCourseAdmission admission = admissionOf(6);
 
-        admission.admit(3, held -> {
+        admission.admit(3, () -> {
             // 남은 자리 2: 1일(2자리)은 들어가고, 그 안에서 다시 온 1일은 0자리라 거절된다
-            assertThat(admission.<String>admit(1, lease -> "당일치기")).isEqualTo("당일치기");
-            assertThatThrownBy(() -> admission.admit(2, lease -> null))
+            assertThat(admission.<String>admit(1, () -> "당일치기")).isEqualTo("당일치기");
+            assertThatThrownBy(() -> admission.admit(2, () -> null))
                 .isInstanceOf(RetryLaterException.class);
             return null;
         });
@@ -157,11 +157,11 @@ class AiCourseAdmissionTest {
     void admit_WorkThrows_ReleasesUnits() {
         AiCourseAdmission admission = admissionOf(6);
 
-        assertThatThrownBy(() -> admission.admit(5, lease -> {
+        assertThatThrownBy(() -> admission.admit(5, () -> {
             throw new IllegalStateException("파이프라인 실패");
         })).isInstanceOf(IllegalStateException.class);
 
-        assertThat(admission.<String>admit(5, lease -> "다음 요청")).isEqualTo("다음 요청");
+        assertThat(admission.<String>admit(5, () -> "다음 요청")).isEqualTo("다음 요청");
         assertThat(inUse()).isZero();
     }
 
@@ -170,80 +170,10 @@ class AiCourseAdmissionTest {
     void admit_GaugeTracksUnitsInUse() {
         AiCourseAdmission admission = admissionOf(16);
 
-        double during = admission.admit(3, lease -> inUse());
+        double during = admission.admit(3, () -> inUse());
 
         assertThat(during).isEqualTo(4.0);
         assertThat(inUse()).isZero();
-    }
-
-    @Test
-    @DisplayName("요청이 끝나도 아직 도는 LLM 작업의 자리는 그 작업이 끝날 때 돌아간다 — 버려진 호출도 슬롯을 쓰기 때문이다")
-    void admit_TrackedTaskOutlivesRequest_HoldsUnitUntilDone() {
-        AiCourseAdmission admission = admissionOf(16);
-        CompletableFuture<String> abandonedCall = new CompletableFuture<>();
-        CompletableFuture<String> finishedCall = CompletableFuture.completedFuture("planner");
-
-        // 3일 요청(4자리): Planner 는 끝났고, Curator 하나는 예산이 지나 기다림을 끊은 채 아직 돈다
-        admission.admit(3, lease -> {
-            lease.track(finishedCall);
-            lease.track(abandonedCall);
-            return null;
-        });
-
-        // 끝난 Planner 1 + 올리지 않은 2 는 돌아왔고, 도는 Curator 1 만 남는다
-        assertThat(inUse()).isEqualTo(1.0);
-
-        abandonedCall.complete("늦게 끝난 Curator");
-        assertThat(inUse()).isZero();
-    }
-
-    @Test
-    @DisplayName("작업이 실패로 끝나도 그 자리는 돌아간다")
-    void track_FailedTask_ReleasesUnit() {
-        AiCourseAdmission admission = admissionOf(16);
-        CompletableFuture<String> call = new CompletableFuture<>();
-
-        admission.admit(1, lease -> lease.track(call));
-        assertThat(inUse()).isEqualTo(1.0);
-
-        call.completeExceptionally(new IllegalStateException("LLM 실패"));
-        assertThat(inUse()).isZero();
-    }
-
-    @Test
-    @DisplayName("예약보다 많은 작업이 올라오면 넘친 작업은 자리 없이 돌고, 자리는 예약한 만큼만 돌아간다")
-    void track_MoreTasksThanReserved_DoesNotOverRelease() {
-        AiCourseAdmission admission = admissionOf(16);
-        CompletableFuture<String> first = new CompletableFuture<>();
-        CompletableFuture<String> second = new CompletableFuture<>();
-        CompletableFuture<String> third = new CompletableFuture<>();
-
-        // 1일 요청은 2자리인데 작업이 3개 올라온다
-        admission.admit(1, lease -> {
-            lease.track(first);
-            lease.track(second);
-            return lease.track(third);
-        });
-        assertThat(inUse()).isEqualTo(2.0);
-
-        first.complete("a");
-        second.complete("b");
-        third.complete("c");
-
-        // 게이트가 총량을 넘겨 부풀지 않는다 — 다음 요청이 총량 16 을 정확히 다시 뗄 수 있다
-        assertThat(inUse()).isZero();
-        assertThat(admission.<String>admit(15, lease -> "총량만큼")).isEqualTo("총량만큼");
-        assertThatThrownBy(() -> admission.admit(15, lease -> admission.admit(1, inner -> null)))
-            .isInstanceOf(RetryLaterException.class);
-    }
-
-    @Test
-    @DisplayName("추적하지 않는 임대는 어떤 게이트도 건드리지 않는다 — 입장 제한 없이 에이전트를 부르는 테스트 경로용")
-    void untracked_IsNoOp() {
-        CompletableFuture<String> call = new CompletableFuture<>();
-
-        assertThat(LlmWorkLease.untracked().track(call)).isSameAs(call);
-        call.complete("결과");
     }
 
     @Test
@@ -251,8 +181,8 @@ class AiCourseAdmissionTest {
     void admit_RequestCapFull_RejectsWithoutTakingUnits() {
         AiCourseAdmission admission = admissionOf(16, 1);
 
-        admission.admit(1, held -> {
-            assertThatThrownBy(() -> admission.admit(1, lease -> null))
+        admission.admit(1, () -> {
+            assertThatThrownBy(() -> admission.admit(1, () -> null))
                 .isInstanceOf(RetryLaterException.class);
             // 첫 요청의 2자리만 쥐어져 있다 — 거절된 요청이 자리를 뗐다가 흘리지 않았다
             assertThat(inUse()).isEqualTo(2.0);
@@ -268,8 +198,8 @@ class AiCourseAdmissionTest {
     void admit_UnitsShort_ReturnsRequestSeat() {
         AiCourseAdmission admission = admissionOf(6, 8);
 
-        admission.admit(5, held -> {
-            assertThatThrownBy(() -> admission.admit(1, lease -> null))
+        admission.admit(5, () -> {
+            assertThatThrownBy(() -> admission.admit(1, () -> null))
                 .isInstanceOf(RetryLaterException.class);
             assertThat(requestsInUse()).isEqualTo(1.0);
             return null;
@@ -279,23 +209,20 @@ class AiCourseAdmissionTest {
     }
 
     @Test
-    @DisplayName("LLM 호출이 모두 끝나 작업 자리가 비어도 요청이 끝날 때까지 요청 자리는 쥔다 — 후속 단계도 워커를 쓴다")
+    @DisplayName("요청이 끝날 때까지 요청 자리를 쥔다 — 후속 단계도 워커를 쓴다")
     void admit_AfterCallsDone_HoldsRequestSeatUntilWorkReturns() {
         AiCourseAdmission admission = admissionOf(16, 1);
 
-        admission.admit(1, lease -> {
-            lease.track(CompletableFuture.completedFuture("planner"));
-            lease.track(CompletableFuture.completedFuture("curator"));
-            // 그라운딩·경로 단계에 해당하는 구간 — 작업 자리는 0 인데 새 요청은 들어오지 못한다
-            assertThat(inUse()).isZero();
+        admission.admit(1, () -> {
+            // 그라운딩·경로 단계에 해당하는 구간 — 요청 자리가 차 있어 새 요청은 들어오지 못한다
             assertThat(requestsInUse()).isEqualTo(1.0);
-            assertThatThrownBy(() -> admission.admit(1, inner -> null))
+            assertThatThrownBy(() -> admission.admit(1, () -> null))
                 .isInstanceOf(RetryLaterException.class);
             return null;
         });
 
         assertThat(requestsInUse()).isZero();
-        assertThat(admission.<String>admit(1, lease -> "다음 요청")).isEqualTo("다음 요청");
+        assertThat(admission.<String>admit(1, () -> "다음 요청")).isEqualTo("다음 요청");
     }
 
     @Test

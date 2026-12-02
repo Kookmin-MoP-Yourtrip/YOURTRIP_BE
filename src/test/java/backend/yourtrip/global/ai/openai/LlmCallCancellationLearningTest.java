@@ -93,8 +93,8 @@ class LlmCallCancellationLearningTest {
     }
 
     @Test
-    @DisplayName("Q1. generateAsync 의 future 를 cancel(true) 해도 호출은 끝까지 돌고 슬롯도 늦은 응답까지 쥔다")
-    void cancellingCompletableFutureDoesNotStopTheCall() throws Exception {
+    @DisplayName("Q1. generateAsync 의 future 를 cancel(true) 하면 호출이 즉시 중단되고 슬롯이 돌아와 cancelled 로 기록된다")
+    void cancellingFutureStopsTheCall() throws Exception {
         stubSlowSuccess();
         OpenAiLlmClient client = client(1, 10_000, new Retry(1, 1, 0.01, 0.02, 0.0));
         ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -107,22 +107,37 @@ class LlmCallCancellationLearningTest {
             assertThat(future.cancel(true)).isTrue();
             long releasedMs = awaitInUse(0) - TimeUnit.NANOSECONDS.toMillis(cancelledAt);
 
-            // CompletableFuture 는 실행 중인 스레드에 인터럽트를 보내지 않는다(javadoc 의
-            // "mayInterruptIfRunning 은 이 구현에서 효과가 없다"). 취소는 future 의 표시만 바꾼다.
+            // 예전에는 CompletableFuture 취소가 스레드를 인터럽트하지 않아 늦은 응답(3초)까지 슬롯을 쥐었다.
+            // FutureTask 다리를 둔 뒤로는 취소가 인터럽트로 이어져 슬롯이 즉시 돌아온다.
             assertThat(releasedMs)
-                .as("cancel(true) 뒤 슬롯이 빌 때까지 — 늦은 응답(%dms)을 기다려야 비면 취소가 안 먹힌 것", SLOW_MS)
-                .isGreaterThan(SLOW_MS - CANCEL_AFTER_MS - 500);
-            // 슬롯 반납(finally 첫 줄) 직후에 결말이 기록되므로 잠깐 기다린다.
+                .as("cancel(true) 뒤 슬롯이 빌 때까지 — 늦은 응답(%dms)을 기다리지 않아야 한다", SLOW_MS)
+                // 인터럽트 전파에 환경에 따라 1초 안팎이 걸린 적이 있어 느슨하게 둔다. 취소가 안 먹히면
+                // 남은 응답 시간(SLOW_MS - CANCEL_AFTER_MS ≈ 2.7초)이 걸리므로 구분은 충분하다.
+                .isLessThan(SLOW_MS - CANCEL_AFTER_MS - 500);
             long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-            while (llmCalls(AiCourseMetrics.LLM_OUTCOME_SUCCESS) == 0 && System.nanoTime() < limit) {
+            while (llmCalls(AiCourseMetrics.LLM_OUTCOME_CANCELLED) == 0 && System.nanoTime() < limit) {
                 Thread.sleep(10);
             }
-            assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_SUCCESS))
-                .as("버려진 future 뒤에서 호출은 성공으로 끝났다 — STEP-2 의 '폴백인데 실패 0' 과 같은 모양")
-                .isEqualTo(1);
+            assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_CANCELLED)).isEqualTo(1);
+            assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_SUCCESS)).isZero();
+            assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_TRANSPORT_ERROR)).isZero();
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("Q1-1. 실행기가 거절하면 던지지 않고 실패한 future 로 돌려준다")
+    void rejectedSubmissionBecomesFailedFuture() {
+        stubSlowSuccess();
+        OpenAiLlmClient client = client(1, 10_000, new Retry(1, 1, 0.01, 0.02, 0.0));
+
+        CompletableFuture<Plan> future = client.generateAsync(call(), task -> {
+            throw new java.util.concurrent.RejectedExecutionException("full");
+        });
+
+        assertThat(future).isCompletedExceptionally();
+        assertThat(gauge(AiCourseMetrics.LLM_PERMITS_IN_USE)).isZero();
     }
 
     @Test

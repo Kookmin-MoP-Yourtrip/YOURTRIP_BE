@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
@@ -216,7 +218,10 @@ public class OpenAiLlmClient implements LlmClient {
             outcome = AiCourseMetrics.LLM_OUTCOME_RESPONSE_ERROR;
             throw e;
         } catch (LlmTransportException e) {
-            outcome = AiCourseMetrics.LLM_OUTCOME_TRANSPORT_ERROR;
+            // 호출자가 기다림을 끊고 취소한 호출은 장애가 아니다 — 전송 오류 비율을 부풀리지 않게 따로 센다.
+            outcome = isCancellation(e)
+                ? AiCourseMetrics.LLM_OUTCOME_CANCELLED
+                : AiCourseMetrics.LLM_OUTCOME_TRANSPORT_ERROR;
             throw e;
         } finally {
             concurrencyGate.release();
@@ -225,9 +230,63 @@ public class OpenAiLlmClient implements LlmClient {
         }
     }
 
+    /**
+     * {@link #generate}를 {@code executor}에서 돌리되, <b>반환한 future를 {@code cancel(true)}하면 실제로
+     * 실행 중인 스레드가 인터럽트된다</b>(이슈 #176).
+     *
+     * <p>{@code CompletableFuture.supplyAsync}는 {@code cancel(true)}가 스레드를 인터럽트하지 않는다
+     * (학습 테스트 {@code LlmCallCancellationLearningTest}). 그러면 예산을 넘겨 호출자가 포기한 호출이
+     * 슬롯·HTTP 커넥션·백오프 대기를 끝까지 쥐는 좀비가 된다. 그래서 {@link FutureTask}를 실행기에 올리고,
+     * future의 취소를 그 태스크의 인터럽트로 이어 주는 다리를 둔다. 인터럽트는 슬롯 대기·HTTP 읽기·백오프 잠을
+     * 모두 즉시 끊는다.
+     *
+     * <p>실행기가 거절({@link RejectedExecutionException})하면 던지지 않고 <b>실패한 future</b>로 돌려준다 —
+     * 호출자(에이전트)가 일반 호출 실패와 같은 경로로 폴백하게 하기 위해서다.
+     */
     @Override
     public <T> CompletableFuture<T> generateAsync(LlmCall<T> call, Executor executor) {
-        return CompletableFuture.supplyAsync(() -> generate(call), executor);
+        InterruptibleFuture<T> future = new InterruptibleFuture<>();
+        FutureTask<Void> task = new FutureTask<>(() -> {
+            try {
+                future.complete(generate(call));
+            } catch (Throwable e) {
+                future.completeExceptionally(e);
+            }
+            return null;
+        });
+        future.bind(task);
+        try {
+            executor.execute(task);
+        } catch (RejectedExecutionException e) {
+            future.completeExceptionally(e);
+        }
+        return future;
+    }
+
+    /** {@code cancel(true)}를 실행 중인 태스크의 인터럽트로 이어 주는 future. */
+    private static final class InterruptibleFuture<T> extends CompletableFuture<T> {
+
+        private volatile FutureTask<?> task;
+
+        void bind(FutureTask<?> task) {
+            this.task = task;
+        }
+
+        @Override
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            boolean cancelled = super.cancel(mayInterruptIfRunning);
+            FutureTask<?> bound = task;
+            if (cancelled && bound != null) {
+                // 큐에서 대기 중이면 실행되지 않고, 실행 중이면 그 스레드가 인터럽트된다.
+                bound.cancel(mayInterruptIfRunning);
+            }
+            return cancelled;
+        }
+    }
+
+    /** 호출이 취소(인터럽트)로 끝났는지 — 예외 체인 또는 스레드의 인터럽트 표시로 판정한다. */
+    private static boolean isCancellation(RuntimeException e) {
+        return Thread.currentThread().isInterrupted() || hasCause(e, InterruptedException.class);
     }
 
     /**

@@ -95,6 +95,27 @@ class AsyncConfigTest {
         }
     }
 
+    @Nested
+    @DisplayName("aiAgentExecutor — LLM 호출 풀")
+    class AiAgentExecutor {
+
+        /**
+         * {@code CallerRunsPolicy}면 넘친 LLM 호출을 예산을 감시하는 요청 스레드가 직접 실행해 마감 판정도
+         * 취소도 못 하게 된다. 거절은 에이전트가 그 day(또는 Planner)의 폴백으로 처리한다.
+         */
+        @Test
+        @DisplayName("넘치면 호출 스레드가 떠안지 않고 거절한다(AbortPolicy)")
+        void abortsInsteadOfCallerRuns() {
+            ThreadPoolTaskExecutor executor = AsyncConfig.agentExecutorFor(5);
+            try {
+                assertThat(executor.getThreadPoolExecutor().getRejectedExecutionHandler())
+                    .isInstanceOf(ThreadPoolExecutor.AbortPolicy.class);
+            } finally {
+                executor.shutdown();
+            }
+        }
+    }
+
     private static void await(CountDownLatch latch) {
         try {
             latch.await(5, TimeUnit.SECONDS);

@@ -5,7 +5,6 @@ import backend.yourtrip.global.ai.AiCourseMetrics;
 import backend.yourtrip.global.ai.CourseDeadline;
 import backend.yourtrip.global.ai.LlmCall;
 import backend.yourtrip.global.ai.LlmClient;
-import backend.yourtrip.global.ai.LlmWorkLease;
 import backend.yourtrip.global.ai.agent.CuratedChoiceValidator.CurationOutcome;
 import backend.yourtrip.global.ai.agent.dto.CuratorResponse;
 import backend.yourtrip.global.ai.candidate.CandidatePool;
@@ -74,17 +73,6 @@ public class CuratorAgent {
      */
     public List<CuratedDay> curate(PlannerPlan plan, CandidatePool pool,
         List<KeywordType> keywords, CourseDeadline deadline) {
-        return curate(plan, pool, keywords, deadline, LlmWorkLease.untracked());
-    }
-
-    /**
-     * 입장 자리를 day 호출마다 하나씩 묶는다(#200). 나머지는 위와 같다.
-     *
-     * @param lease 입장한 요청의 LLM 작업 자리. 기다림을 끊고 빈 자리로 넘긴 day 의 호출도 끝날 때까지
-     *              자리를 쥔다 — 그 호출은 취소되지 않고 슬롯을 계속 쓰기 때문이다(STEP-3)
-     */
-    public List<CuratedDay> curate(PlannerPlan plan, CandidatePool pool,
-        List<KeywordType> keywords, CourseDeadline deadline, LlmWorkLease lease) {
         List<PlannerDayPlan> days = plan == null ? List.of() : plan.days();
         if (days.isEmpty()) {
             return List.of();
@@ -98,12 +86,39 @@ public class CuratorAgent {
 
         String concept = plan.concept();
         String renderedKeywords = KeywordRenderer.render(keywords);
-        List<CompletableFuture<CuratorResponse>> futures = days.stream()
-            .map(day -> submit(day, candidatePool, concept, renderedKeywords, lease))
+        // 실행기에 올린 원본 future. 예산이 지나면 이쪽을 취소해야 호출이 실제로 인터럽트된다 —
+        // 아래 handle 로 파생된 future 를 취소하면 원본은 계속 돈다(좀비 호출, #176).
+        List<CompletableFuture<CuratorResponse>> calls = days.stream()
+            .map(day -> llmClient.generateAsync(
+                buildCall(day, candidatePool, concept, renderedKeywords), aiAgentExecutor))
             .toList();
-        awaitAll(futures, deadline);
+        List<CompletableFuture<CuratorResponse>> futures = new ArrayList<>(days.size());
+        for (int index = 0; index < days.size(); index++) {
+            futures.add(absorbFailure(calls.get(index), days.get(index)));
+        }
+        try {
+            awaitAll(futures, deadline);
+        } finally {
+            cancelUnfinished(calls);
+        }
 
         return collect(days, candidatePool, futures);
+    }
+
+    /**
+     * 예산을 넘겼거나 대기가 끊긴 뒤에도 남아 있는 호출을 취소한다. 취소는 실행 중인 스레드를
+     * 인터럽트해 슬롯 대기·HTTP·백오프를 즉시 끊고, 큐에서 대기 중인 호출은 아예 실행되지 않게 한다.
+     */
+    private void cancelUnfinished(List<CompletableFuture<CuratorResponse>> calls) {
+        int cancelled = 0;
+        for (CompletableFuture<CuratorResponse> call : calls) {
+            if (!call.isDone() && call.cancel(true)) {
+                cancelled++;
+            }
+        }
+        if (cancelled > 0) {
+            log.warn("예산 안에 끝나지 않은 Curator 호출 {}건을 취소했다", cancelled);
+        }
     }
 
     // ── ① 호출 조립 ──────────────────────────────────────────────────────────
@@ -125,18 +140,16 @@ public class CuratorAgent {
      * <p>5-8 의 후보 공급이 실패를 값으로 돌려주는 것({@code Found}/{@code Empty}/{@code Failed})과
      * 같은 성질을 LLM 포트 위에 만들어 주는 셈이다.
      */
-    private CompletableFuture<CuratorResponse> submit(PlannerDayPlan day, CandidatePool pool,
-        String concept, String keywords, LlmWorkLease lease) {
-        return lease.track(
-                llmClient.generateAsync(buildCall(day, pool, concept, keywords), aiAgentExecutor))
-            .handle((response, error) -> {
-                if (error != null) {
-                    log.warn("day {} 의 Curator 호출이 실패했다 — 그 day 를 비운다: {}",
-                        day.day(), error.toString());
-                    return null;
-                }
-                return response;
-            });
+    private CompletableFuture<CuratorResponse> absorbFailure(
+        CompletableFuture<CuratorResponse> call, PlannerDayPlan day) {
+        return call.handle((response, error) -> {
+            if (error != null) {
+                log.warn("day {} 의 Curator 호출이 실패했다 — 그 day 를 비운다: {}",
+                    day.day(), error.toString());
+                return null;
+            }
+            return response;
+        });
     }
 
     private LlmCall<CuratorResponse> buildCall(PlannerDayPlan day, CandidatePool pool,

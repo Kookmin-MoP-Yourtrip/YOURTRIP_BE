@@ -153,6 +153,12 @@ public class AiCourseMetrics {
     /** 200 인데 JSON 이 깨졌거나 스키마를 벗어났다(의미 재시도까지 실패). */
     public static final String LLM_OUTCOME_RESPONSE_ERROR = "response_error";
 
+    /**
+     * 호출자가 기다림을 끊어(예산 소진 등) 진행 중인 호출을 취소했다(인터럽트).
+     * 장애가 아니라 의도된 정리이므로 {@link #LLM_OUTCOME_TRANSPORT_ERROR}와 섞지 않는다.
+     */
+    public static final String LLM_OUTCOME_CANCELLED = "cancelled";
+
     /** 그 밖의 예상 밖 실패. */
     public static final String LLM_OUTCOME_ERROR = "error";
 
