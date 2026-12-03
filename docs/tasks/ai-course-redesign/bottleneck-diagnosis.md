@@ -72,10 +72,16 @@ Planner p50이 r70에서 25.7초다. 예산 35초에서 빼면 후보 공급은 
 
 | 원인 | 기준선(`4cff651`) | 전환 뒤 |
 |---|---|---|
-| ① 동시 호출 포화 | `ai.place.task.queue.wait`·`ai.place.task.run{mode=caller_runs}` | `reactor.netty.connection.provider.pending.connections{name=kakao\|naver\|tour}` 최대, 커넥션 획득 실패로 생긴 `TRANSPORT_ERROR` 수 |
+| ① 동시 호출 포화 | `ai.place.task.queue.wait`·`ai.place.task.run{mode=caller_runs}` | 커넥션 대기 타이머 `reactor.netty.connection.provider.pending.connections.time{name=kakao\|naver\|tour}`의 `status=ERROR` 건수(획득 실패)와 `status=SUCCESS` 최대. 보조로 `pending.connections` 게이지 최대와 클라이언트별 전송 실패 로그 수 |
 | ② 대기의 스레드 점유 | 제한기 대기 합 ÷ 풀 작업 실행 합 | 해당 없음 — 대기가 스레드를 쥐지 않는다. 제한기 대기 분포(`naver.local.throttle.wait`)만 비교한다 |
 | ③ 네이버 한도 | 그대로 | 그대로 |
 | ④ 늦은 시작 | 그대로 | 그대로 |
+
+집계기는 지표 존재로 세대(`pool`·`nonblocking`·`legacy`)를 알아서 가르고, `nonblocking`이면 ①을 위 신호로 판정하고 ②는 `n/a`로 낸다.
+
+- **획득 실패는 로그가 아니라 지표로 센다.** 커넥션 획득 실패도 전송 실패(`TRANSPORT_ERROR`)와 같은 로그로 남아 메시지만으로는 다른 전송 실패와 가를 수 없다. 대기 타이머의 `status=ERROR`가 정확히 그 몫이다. 전송 실패 로그 수는 비교용으로만 함께 찍는다
+- **커넥션 대기는 p95가 아니라 최대로 본다.** Reactor Netty의 대기 타이머는 버킷이 없는 summary라 분위수를 낼 수 없다. 최대는 p95보다 민감한 쪽이므로, 이 기준으로 거짓이면 p95 기준으로도 거짓이다
+- **게이지는 원격 주소별로 갈린다.** 같은 provider의 줄을 스냅샷 안에서 합친 뒤 회차 최댓값을 잡는다
 
 진단 로그의 시더 미완료 수는 **호출 단위**(기본 질의 + 시작된 수식어 질의)다. TourAPI 쪽과 단위가 같다.
 
@@ -88,7 +94,8 @@ Planner p50이 r70에서 25.7초다. 예산 35초에서 빼면 후보 공급은 
 | 원인 | 참으로 보는 조건 |
 |---|---|
 | ① 풀 포화 | 큐 대기 p95 ≥ 1초 **또는** caller-runs ≥ 1건 |
-| ② 제한기 대기의 풀 점유 | 제한기 대기 합 ÷ 장소 풀 작업 실행 합 ≥ 20% |
+| ① 동시 호출 포화(전환 뒤) | 커넥션 획득 실패 ≥ 1건 **또는** 커넥션 대기 최대 ≥ 1초(`CONN_PENDING_MAX_SEC`) — 풀 시절 큐 대기 기준과 같은 값 |
+| ② 제한기 대기의 풀 점유 | 제한기 대기 합 ÷ 장소 풀 작업 실행 합 ≥ 20%. 전환 뒤에는 해당 없음(`n/a`) |
 | ③ 네이버 한도 | 제한기 거절 ≥ 1건 **또는** 최대 1분 평균 호출률 ≥ 초당 24건(상한의 95%) |
 | ④ 늦은 시작 | 504 요청 중 후보 공급 진입 잔여 예산 < 5초인 비율 |
 
