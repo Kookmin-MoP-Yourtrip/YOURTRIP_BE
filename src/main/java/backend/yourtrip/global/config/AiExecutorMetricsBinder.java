@@ -13,7 +13,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
  * {@code executor.queued}·{@code executor.pool.size}·{@code executor.completed}가
  * {@code name} 태그({@code aiRequestExecutor}·{@code aiAgentExecutor}·{@code placeGroundingExecutor})별로 올라온다.
  * 요청 풀의 거절은 {@code ai.course.saturated}가 세고, LLM 풀의 거절은 해당 day·Planner의 폴백
- * (Curator 칸의 {@code ai.curation.slot{outcome=fallback}})으로 드러난다.
+ * (Curator 칸의 {@code ai.curation.slot{result=fallback}})으로 드러난다.
  */
 @Configuration
 public class AiExecutorMetricsBinder {

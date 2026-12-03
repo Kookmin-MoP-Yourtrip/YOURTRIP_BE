@@ -57,8 +57,8 @@ public enum AiCourseErrorCode implements ErrorCode {
 
     /**
      * AI 요청 풀이 가득 차 파이프라인을 시작하지 않았다. 위 둘과 달리 <b>아무 작업도 하지 않은 거절</b>이라 즉시 나가고,
-     * {@code Retry-After} 헤더로 재시도 간격을 함께 준다({@code RetryLaterException}). 입장 제한이 없으므로 평소에는
-     * 발화하지 않는다 — 후속 단계가 막혀 요청이 쌓였다는 신호이며 {@code ai.course.saturated}로 센다.
+     * {@code Retry-After} 헤더로 재시도 간격을 함께 준다({@code RetryLaterException}). 처리 중인 요청이 풀 크기만큼 쌓였을 때
+     * 발화하며 {@code ai.course.saturated}로 센다. 후속 단계 정체 여부는 실행기·단계별 지표를 함께 봐야 안다.
      */
     AI_COURSE_BUSY("AI 코스 생성 요청이 많습니다. 잠시 후 다시 시도해주세요",
         HttpStatus.TOO_MANY_REQUESTS);

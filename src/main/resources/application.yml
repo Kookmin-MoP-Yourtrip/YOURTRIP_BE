@@ -222,7 +222,7 @@ ai:
     # AI 코스 생성 요청 풀(AiRequestPoolProperties). 입장 제한(#192, #200)을 없애고 대신 둔 자원 보호 안전망이다.
     # 몰린 요청은 받아들여 LLM 슬롯 대기와 폴백(기본 플랜·결정론적 채움)으로 응답하고, 풀이 가득 찼을 때만 429 + Retry-After 다.
     request-pool:
-      # 32: 평소에는 닿지 않는 크기다. 처리량은 LLM 슬롯(llm.max-concurrent-calls)이 정하고 이 풀은 후속 단계가 멈춰 요청이
+      # 32: 평소에는 닿지 않는 크기다. 처리량은 LLM 슬롯(llm.max-concurrent-calls)이 정하고 이 풀은 처리 중인 요청이
       # 쌓일 때 스레드가 무한히 늘지 않게 한다. 큐는 없다(풀에 들어가기 전의 대기가 예산 시계 밖에서 생긴다).
       # 요청은 비동기 디스패치로 Tomcat 워커를 제출 직후 반납하므로 풀 크기가 워커 수와 묶이지 않는다(AiCourseAsyncDispatchTest).
       size: 32

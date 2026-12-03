@@ -286,8 +286,8 @@ public class AiCourseMetrics {
     public static final String REQUEST_DURATION = "ai.course.request.duration";
 
     /**
-     * <b>요청 풀이 가득 차 429로 돌려보낸 요청 수.</b> 입장 제한이 없으므로 이 값이 0이 아니라면 후속 단계(그라운딩·경로)가
-     * 막혀 요청이 풀을 쥐고 있다는 신호다 — 몰림은 폴백으로 흡수되고 여기까지 오지 않는다.
+     * <b>요청 풀의 제출 거절 횟수(429로 돌려보낸 요청 수).</b> 처리 중인 요청이 풀 크기만큼 쌓이면 정상 처리 중이어도 오른다.
+     * 후속 단계가 정체했는지는 이 값만으로 알 수 없어 실행기·단계별 지표와 함께 본다.
      * 거절은 4xx라 {@code GlobalExceptionHandler}가 DEBUG로만 남기므로 이 지표가 유일한 신호다.
      */
     public static final String SATURATED = "ai.course.saturated";

@@ -76,11 +76,18 @@ class AiRequestDispatcherTest {
 
             release.countDown();
             assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo("first");
-            // 스레드가 풀로 돌아올 틈을 준다
-            for (int i = 0; i < 50 && pool.getActiveCount() > 0; i++) {
-                Thread.sleep(20);
+            // 스레드가 풀로 돌아와 다음 작업을 받을 때까지는 큐가 없어 제출이 거절될 수 있다 — 접수될 때까지 제한 시간 안에서 재시도한다
+            CompletableFuture<String> third = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (third == null) {
+                try {
+                    third = dispatcher.dispatch(() -> "third");
+                } catch (RetryLaterException e) {
+                    assertThat(System.nanoTime()).as("자리가 돌아오지 않았다").isLessThan(deadline);
+                    Thread.sleep(10);
+                }
             }
-            assertThat(dispatcher.dispatch(() -> "third").get(5, TimeUnit.SECONDS)).isEqualTo("third");
+            assertThat(third.get(5, TimeUnit.SECONDS)).isEqualTo("third");
         } finally {
             pool.shutdown();
         }
