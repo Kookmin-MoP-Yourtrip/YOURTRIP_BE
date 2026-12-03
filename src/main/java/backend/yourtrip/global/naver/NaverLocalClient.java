@@ -146,9 +146,17 @@ public class NaverLocalClient {
             if (waitNanos < 0) {
                 return Mono.just(rejected(query));
             }
-            acquiredWait.record(waitNanos, TimeUnit.NANOSECONDS);
             Mono<NaverLocalResult> call = request(query, size);
-            return waitNanos == 0 ? call : Mono.delay(Duration.ofNanos(waitNanos)).then(call);
+            if (waitNanos == 0) {
+                acquiredWait.record(0, TimeUnit.NANOSECONDS);
+                return call;
+            }
+            // 대기는 타이머가 끝난 뒤에 기록한다. 예약 시점에 기록하면 대기 중 취소된 호출(요청 마감)의
+            // 예약 시간까지 "기다린 시간"으로 쌓여, 실제로 기다리지도 보내지도 않은 몫만큼 대기 비용이
+            // 부풀려진다.
+            return Mono.delay(Duration.ofNanos(waitNanos))
+                .doOnNext(ignored -> acquiredWait.record(waitNanos, TimeUnit.NANOSECONDS))
+                .then(call);
         }).onErrorResume(e -> Mono.just(failure(query, e)));
     }
 
