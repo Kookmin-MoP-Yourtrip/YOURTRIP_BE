@@ -217,7 +217,12 @@ class NaverQueryAuditProbeTest {
                 .subscribeOn(Schedulers.boundedElastic());
         }
 
-        private CandidateBatch audit(String area, SlotType slotType, StyleTag modifier,
+        /**
+         * 한 번에 하나만 돈다. 감사는 공유 기록({@code client.calls}·탈락 카운터)의 전후 차이로 호출을
+         * 귀속하므로, 두 감사가 겹치면 한 행에 다른 질의의 호출·탈락이 섞인다. 논블로킹 전환 전에는 이
+         * 하네스가 동기 실행기로 돌아 저절로 순차였다.
+         */
+        private synchronized CandidateBatch audit(String area, SlotType slotType, StyleTag modifier,
             java.util.function.Supplier<CandidateBatch> call) {
             int from = client.calls.size();
             double mismatch = dropped("category_mismatch");
