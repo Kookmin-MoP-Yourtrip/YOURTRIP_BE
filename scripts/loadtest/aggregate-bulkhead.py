@@ -227,8 +227,9 @@ def server_metrics(poll_path, t0_epoch, phases):
     # 비교 실험 F(async-variant.md) — 요청 전체를 쥐는 전용 풀. 이 풀이 없는 버전이면 비어 있다
     req_queued = series(ai, 'executor_queued_tasks', is_req_exec)
     req_active = series(ai, 'executor_active_threads', is_req_exec)
-    # 처리 중인 AI 요청 수 — V 에서는 Tomcat 워커가 상한이 아니라 이 값으로 동시 요청을 본다
-    in_flight = series(ai, 'ai_course_admission_requests_in_use', lambda l: True)
+    # 처리 중인 AI 요청 수 — 요청 풀(큐 없음)의 활성 스레드다. 입장 제한 게이지(ai_course_admission_requests_in_use)는
+    # 재설계(#228)에서 사라졌고, 요청 풀이 없던 옛 버전(A·B·C)에서는 비어 있다.
+    in_flight = series(ai, 'executor_active_threads', is_req_exec)
     cpu = series(ai, 'system_cpu_usage')
 
     # 1분 평균 CPU 최댓값(1초 샘플 60개 이동 평균)
@@ -270,6 +271,11 @@ def server_metrics(poll_path, t0_epoch, phases):
     rejected = {agent: delta('ai_agent_rejected_total', lambda l, a=agent: l.get('agent') == a)
                 for agent in ('planner', 'curator')}
 
+    # 재설계(#228) — 요청 풀이 가득 차 429 로 거절한 횟수와 칸 단위 채움 주체. 429 건수와 대조한다(설계 R2·R4)
+    saturated_delta = delta('ai_course_saturated_total', lambda l: True)
+    slot_fill = {r: delta('ai_curation_slot_total', lambda l, r=r: l.get('result') == r)
+                 for r in ('curator', 'fallback', 'unfilled')}
+
     # ── 자원 압박(r70-V, async-variant.md 3-6절) — 회차 전체(관측 연장 포함)에서 본다 ──
     def series_all(name, pred=lambda l: True):
         return series(rel, name, pred)
@@ -300,7 +306,7 @@ def server_metrics(poll_path, t0_epoch, phases):
         vals = [v for v in vals if v is not None]
         return (vals[-1] - vals[0]) if len(vals) >= 2 else None
 
-    in_flight_all = series_all('ai_course_admission_requests_in_use')
+    in_flight_all = series_all('executor_active_threads', is_req_exec)
     drained_after = next((round((t - phases['endMs']) / 1000) for t, v in in_flight_all
                           if t >= phases['endMs'] and v == 0), None)
     tokens = {f'{a}.{k}': delta('ai_llm_tokens_sum', lambda l, a=a, k=k: l.get('agent') == a and l.get('type') == k)
@@ -326,7 +332,7 @@ def server_metrics(poll_path, t0_epoch, phases):
         },
         'afterK6': {
             'observedSec': round((after[-1][0] - after[0][0]) / 1000) if len(after) >= 2 else 0,
-            'inFlightAtK6End': metric_value(after[0][1], 'ai_course_admission_requests_in_use') if after else None,
+            'inFlightAtK6End': metric_value(after[0][1], 'executor_active_threads', is_req_exec) if after else None,
             'drainedAfterSec': drained_after,
             'llmCalls': delta_between(after, 'ai_llm_call_seconds_count', lambda l: True),
             'curatorDone': delta_between(after, 'ai_course_pipeline_duration_seconds_count',
@@ -334,6 +340,8 @@ def server_metrics(poll_path, t0_epoch, phases):
             'naverHttp': delta_between(after, 'naver_local_throttle_wait_seconds_count', lambda l: True),
         },
         'agentRejected': rejected,
+        'courseSaturated': saturated_delta,
+        'slotFill': slot_fill,
         'snapshots': len(good),
         'tomcatMaxThreads': max_threads,
         'tomcatBusyMaxInAi': max((v for _, v in busy), default=None),
@@ -733,6 +741,13 @@ def print_report(r):
     if (r.get('server') or {}).get('aiRequestActiveMaxInAi') is not None:
         s = r['server']
         print(f"aiRequestExecutor 활성 최대 {fmt(s['aiRequestActiveMaxInAi'])} · 큐 최대 {fmt(s['aiRequestQueuedMaxInAi'])}")
+    srv = r.get('server') or {}
+    if srv.get('courseSaturated') is not None:
+        sf = srv.get('slotFill') or {}
+        total = sum(v for v in sf.values() if v) or 0
+        share = f" · LLM 채움 비율 {sf['curator'] / total:.1%}" if total and sf.get('curator') is not None else ''
+        print(f"요청 풀 포화 거절(ai.course.saturated) {fmt(srv['courseSaturated'])} · 칸 채움(웜업 포함) "
+              f"curator {fmt(sf.get('curator'))} · fallback {fmt(sf.get('fallback'))} · unfilled {fmt(sf.get('unfilled'))}{share}")
     rej = (r.get('server') or {}).get('agentRejected') or {}
     mx = r.get('courseMix')
     if mx or any(rej.values()):

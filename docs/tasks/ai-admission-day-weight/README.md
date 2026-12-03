@@ -1,5 +1,8 @@
 # AI 입장 제한을 여행 일수로 가중 — 요청 수 4 → LLM 작업 자리 16
 
+> **⚠ 현재 미적용 — 입장 제한은 #228에서 제거됐다.** 이 문서는 당시 설계·측정의 **기록**으로 남기며 현재 코드와 다르다. 지금 동작은 [재설계 측정 설계](../ai-course-redesign/loadtest.md)와 `AiRequestDispatcher`(요청 풀 포화 시에만 429)를 본다.
+>
+
 > 이슈 [#200](https://github.com/Kookmin-MoP-Yourtrip/YOURTRIP_BE/issues/200). 측정 2026-10-08 로컬 1대(1·5절) · 2026-10-08~09 운영 구성 AWS(6절), 실제 OpenAI·네이버·카카오 호출.
 > 선행: [#192 입장 제한](../llm-performance/steps/STEP-admission-limit.md) · [#193 도착률](../llm-performance/steps/STEP-arrival-rate.md) · [#178 일수 상한 5](../ai-course-day-limit/README.md) · [#197·#201 장애 격리 실험](../ai-bulkhead-loadtest/measurement.md)
 
