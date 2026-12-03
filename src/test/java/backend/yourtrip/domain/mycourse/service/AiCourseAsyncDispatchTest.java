@@ -9,7 +9,6 @@ import static org.mockito.Mockito.verify;
 
 import backend.yourtrip.domain.user.entity.User;
 import backend.yourtrip.domain.user.repository.UserRepository;
-import backend.yourtrip.global.ai.LlmWorkLease;
 import backend.yourtrip.global.ai.pipeline.AiCourseDraft;
 import backend.yourtrip.global.ai.pipeline.AiCoursePipeline;
 import backend.yourtrip.global.ai.pipeline.CourseBrief;
@@ -81,7 +80,7 @@ class AiCourseAsyncDispatchTest {
     @DisplayName("파이프라인은 전용 풀에서 돌고, 인증된 사용자로 저장되며, 응답은 201 로 끝난다")
     void completesOnDedicatedPoolWithAuthenticatedUser() {
         AtomicReference<String> pipelineThread = new AtomicReference<>();
-        given(aiCoursePipeline.generate(any(CourseBrief.class), any(LlmWorkLease.class)))
+        given(aiCoursePipeline.generate(any(CourseBrief.class)))
             .willAnswer(invocation -> {
                 pipelineThread.set(Thread.currentThread().getName());
                 return new AiCourseDraft("제목", "컨셉", List.of());
@@ -101,13 +100,13 @@ class AiCourseAsyncDispatchTest {
         ResponseEntity<Map> response = post(new HttpHeaders());
 
         assertThat(response.getStatusCode().is4xxClientError()).isTrue();
-        verify(aiCoursePipeline, never()).generate(any(CourseBrief.class), any(LlmWorkLease.class));
+        verify(aiCoursePipeline, never()).generate(any(CourseBrief.class));
     }
 
     @Test
     @DisplayName("전용 풀에서 난 업무 예외가 재디스패치 뒤 원래 상태 코드로 나간다")
     void businessExceptionKeepsItsStatus() {
-        given(aiCoursePipeline.generate(any(CourseBrief.class), any(LlmWorkLease.class)))
+        given(aiCoursePipeline.generate(any(CourseBrief.class)))
             .willThrow(new BusinessException(AiCourseErrorCode.AI_GROUNDING_FAILED));
 
         ResponseEntity<Map> response = post(authorized());
@@ -120,7 +119,7 @@ class AiCourseAsyncDispatchTest {
     void admissionRejectionKeepsRetryAfter() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        given(aiCoursePipeline.generate(any(CourseBrief.class), any(LlmWorkLease.class)))
+        given(aiCoursePipeline.generate(any(CourseBrief.class)))
             .willAnswer(invocation -> {
                 entered.countDown();
                 release.await(10, TimeUnit.SECONDS);

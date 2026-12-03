@@ -7,7 +7,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
-import java.util.function.Function;
+import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -30,8 +30,8 @@ import org.springframework.stereotype.Component;
  * {@code application.yml} 주석).
  *
  * <h2>요청 수 상한을 따로 두는 이유</h2>
- * 작업 자리는 LLM 호출이 끝나면 돌아오지만, 요청은 그 뒤 그라운딩(장소 API)·경로·URL 보강 동안에도 Tomcat
- * 워커를 쥔다. 자리만 세면 후속 단계가 느려질 때 자리가 빈 틈으로 새 요청이 계속 들어와 워커가 쌓인다 — 비교
+ * 작업 자리는 요청이 끝날 때 돌아간다(예산을 넘긴 LLM 호출은 에이전트가 취소해 슬롯을 바로 돌려준다, #176).
+ * 요청은 LLM 호출 뒤 그라운딩(장소 API)·경로 동안에도 Tomcat 워커를 쥔다. 자리만 세면 후속 단계가 느려질 때 자리가 빈 틈으로 새 요청이 계속 들어와 워커가 쌓인다 — 비교
  * 실험 C(#201)에서 장소 API 대기로 워커 32개가 모두 찬 것과 같은 경로다. 그래서 <b>요청 전체 수명</b> 동안 쥐는
  * 요청 자리를 함께 둔다. 값(8)은 작업 자리만으로 받을 수 있는 최대 요청 수(16 ÷ 1일 요청 2자리)와 같아, 평소에는
  * 작업 자리보다 먼저 걸리지 않고 후속 단계가 멈출 때만 막는다.
@@ -70,17 +70,17 @@ public class AiCourseAdmission {
     }
 
     /**
-     * 요청 자리 1개와 작업 자리 {@link #unitsFor(int) 1 + days}개가 모두 있으면 떼어 {@code work}에 임대로 넘기고,
-     * 끝나면(예외로 끝나도) 요청 자리와 작업에 묶이지 않은 작업 자리를 돌려준다. 작업에 묶인 자리는 그 작업이 끝날 때
-     * 돌아간다({@link LlmWorkLease}). 둘 중 하나라도 모자라면 이미 뗀 쪽을 돌려주고 거절한다.
+     * 요청 자리 1개와 작업 자리 {@link #unitsFor(int) 1 + days}개가 모두 있으면 떼어 {@code work}를 실행하고,
+     * 끝나면(예외로 끝나도) 모두 돌려준다. 둘 중 하나라도 모자라면 이미 뗀 쪽을 돌려주고 거절한다.
      *
      * <p>획득과 해제를 호출자에게 나눠 맡기지 않고 이 메서드 하나에 가둔 이유는, 해제를 빠뜨리면
      * 자리가 영구히 줄어드는데 그 결함이 <b>총량만큼 쌓인 뒤에야 전면 429로</b> 드러나기 때문이다.
      *
      * @throws RetryLaterException {@code AI_COURSE_BUSY}(429). {@code work}는 실행되지 않았다
      */
-    public <T> T admit(int days, Function<LlmWorkLease, T> work) {
-        return runAndRelease(acquire(days), work);
+    public <T> T admit(int days, Supplier<T> work) {
+        acquire(days);
+        return runAndRelease(days, work);
     }
 
     /**
@@ -90,18 +90,17 @@ public class AiCourseAdmission {
      *
      * @throws RetryLaterException {@code AI_COURSE_BUSY}(429). 자리가 없거나 풀이 작업을 받지 못했다
      */
-    public <T> CompletableFuture<T> admitAsync(int days, Function<LlmWorkLease, T> work,
-        Executor executor) {
-        LlmWorkLease lease = acquire(days);
+    public <T> CompletableFuture<T> admitAsync(int days, Supplier<T> work, Executor executor) {
+        acquire(days);
         try {
-            return CompletableFuture.supplyAsync(() -> runAndRelease(lease, work), executor);
+            return CompletableFuture.supplyAsync(() -> runAndRelease(days, work), executor);
         } catch (RejectedExecutionException e) {
-            release(lease);
+            release(days);
             throw reject(days);
         }
     }
 
-    private LlmWorkLease acquire(int days) {
+    private void acquire(int days) {
         int units = unitsFor(days);
         if (!requests.tryAcquire()) {
             throw reject(days);
@@ -111,19 +110,18 @@ public class AiCourseAdmission {
             throw reject(days);
         }
         metrics.admission(AiCourseMetrics.ADMISSION_ADMITTED, days);
-        return new LlmWorkLease(gate, units);
     }
 
-    private <T> T runAndRelease(LlmWorkLease lease, Function<LlmWorkLease, T> work) {
+    private <T> T runAndRelease(int days, Supplier<T> work) {
         try {
-            return work.apply(lease);
+            return work.get();
         } finally {
-            release(lease);
+            release(days);
         }
     }
 
-    private void release(LlmWorkLease lease) {
-        lease.close();
+    private void release(int days) {
+        gate.release(unitsFor(days));
         requests.release();
     }
 

@@ -34,7 +34,6 @@ import backend.yourtrip.domain.user.entity.User;
 import backend.yourtrip.domain.user.service.UserService;
 import backend.yourtrip.global.ai.AiCourseAdmission;
 import backend.yourtrip.global.ai.AiCourseMetrics;
-import backend.yourtrip.global.ai.LlmWorkLease;
 import backend.yourtrip.global.ai.candidate.CandidateSourceType;
 import backend.yourtrip.global.ai.config.AiAdmissionProperties;
 import backend.yourtrip.global.ai.grounding.GroundedPlace;
@@ -364,7 +363,7 @@ class MyCourseServiceImplTest {
                 aiCoursePlace("불국사", LocalTime.of(10, 0))))));
 
         given(userService.getCurrentUserId()).willReturn(OWNER_ID);
-        given(aiCoursePipeline.generate(any(CourseBrief.class), any(LlmWorkLease.class))).willReturn(draft);
+        given(aiCoursePipeline.generate(any(CourseBrief.class))).willReturn(draft);
         given(aiCoursePersister.save(any(), anyString(), any(), any())).willReturn(COURSE_ID);
 
         // when
@@ -393,7 +392,7 @@ class MyCourseServiceImplTest {
             List.of(KeywordType.HEALING));
 
         given(userService.getCurrentUserId()).willReturn(OWNER_ID);
-        given(aiCoursePipeline.generate(any(CourseBrief.class), any(LlmWorkLease.class)))
+        given(aiCoursePipeline.generate(any(CourseBrief.class)))
             .willThrow(new BusinessException(AiCourseErrorCode.AI_GROUNDING_FAILED));
 
         // when & then
@@ -415,14 +414,14 @@ class MyCourseServiceImplTest {
         given(userService.getCurrentUserId()).willReturn(OWNER_ID);
 
         // when & then — 다른 2일 요청이 총량을 모두 쥔 동안 들어온다
-        aiCourseAdmission.admitAsync(TRIP_DAYS, lease -> {
+        aiCourseAdmission.admitAsync(TRIP_DAYS, () -> {
             assertThatThrownBy(() -> myCourseService.createAICourse(request))
                 .isInstanceOfSatisfying(RetryLaterException.class, e ->
                     assertThat(e.getErrorCode()).isEqualTo(AiCourseErrorCode.AI_COURSE_BUSY));
             return null;
         }, Runnable::run).join();
 
-        verify(aiCoursePipeline, never()).generate(any(CourseBrief.class), any(LlmWorkLease.class));
+        verify(aiCoursePipeline, never()).generate(any(CourseBrief.class));
         verify(aiCoursePersister, never()).save(any(), anyString(), any(), any());
     }
 

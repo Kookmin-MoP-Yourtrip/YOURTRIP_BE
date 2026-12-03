@@ -122,10 +122,11 @@ public class AsyncConfig {
         // core = max — ThreadPoolExecutor 는 큐가 다 차야 core 를 넘기므로 max 를 따로 두는 것은 의미가 없다.
         executor.setCorePoolSize(threads);
         executor.setMaxPoolSize(threads);
-        // 스레드가 모두 찬 뒤(동시 작업이 슬롯 × 4 를 넘을 때)의 넘침 동작은 #177 이전과 같다.
-        // 바꾸면 전후 측정의 차이를 어느 변경의 효과로 볼지 가를 수 없다.
         executor.setQueueCapacity(50);
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        // AbortPolicy(기본값) — 넘친 호출은 거절돼 에이전트가 그 day(또는 Planner)를 폴백으로 처리한다.
+        // CallerRunsPolicy 면 요청 스레드가 LLM 호출을 직접 돌려, 예산 시계를 보며 기다리는 스레드가
+        // 호출에 묶여 마감 판정도 취소도 못 하게 된다.
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setThreadNamePrefix("ai-agent-");
         executor.initialize();
         return executor;

@@ -538,9 +538,10 @@ public class MyCourseServiceImpl implements MyCourseService {
             (int) ChronoUnit.DAYS.between(request.startDate(), request.endDate()) + 1;
 
         //파이프라인 실행 (외부 I/O — 여기까지가 트랜잭션 밖이다)
-        // 입장은 LLM 작업 자리 1 + days 개 단위다(#200). 자리는 에이전트가 올린 호출마다 묶여 호출이 끝날 때 돌아간다.
-        return aiCourseAdmission.admitAsync(days, lease -> aiCoursePipeline.generate(
-                CourseBrief.of(request.location(), days, request.keywords()), lease), aiRequestExecutor)
+        // 입장은 LLM 작업 자리 1 + days 개 단위다(#200). 예산을 넘긴 호출은 에이전트가 취소(인터럽트)하므로
+        // 자리는 요청이 끝날 때 한꺼번에 돌려줘도 실제 LLM 작업량과 어긋나지 않는다.
+        return aiCourseAdmission.admitAsync(days, () -> aiCoursePipeline.generate(
+                CourseBrief.of(request.location(), days, request.keywords())), aiRequestExecutor)
             .thenApply(draft -> {
                 //저장 (짧은 트랜잭션) — 리스트 순서가 곧 동선 순서이므로 변환기가 순서를 보존한다
                 Long courseId = aiCoursePersister.save(request, draft.title(),
