@@ -382,7 +382,7 @@ public class AiCourseMetrics {
      * LLM 호출 1건의 상한. HTTP 시도 1회의 상한({@code llm.timeout-ms}, 20초) 위에 재시도·백오프가
      * 겹치는 경우를 보고 여유를 뒀다.
      *
-     * <p><b>세마포어 대기는 이 값에 들어가지 않는다</b> — {@code ai.llm.call}은 슬롯을 얻은 뒤부터
+     * <p><b>슬롯 대기는 이 값에 들어가지 않는다</b> — {@code ai.llm.call}은 슬롯을 얻은 뒤부터
      * 잰다. 대기는 {@link #LLM_PERMIT_WAIT}가 따로 잰다(이슈 #173에서 이 주석의 옛 서술을 정정했다).
      */
     private static final Duration LLM_LATENCY_MAX = Duration.ofSeconds(45);

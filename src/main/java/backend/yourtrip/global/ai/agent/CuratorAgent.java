@@ -36,7 +36,7 @@ import org.springframework.stereotype.Component;
  *
  * <h2>day별 병렬 — 라운드를 가르지 않는다</h2>
  * day 수만큼 호출을 <b>전부 던지고 한 번만 기다린다</b>(5-8이 후보 공급에서 세운 패턴). 실질
- * 동시성 상한은 이 풀이 아니라 어댑터의 {@code llm.max-concurrent-calls} 세마포어가 정한다.
+ * 동시성 상한은 호출을 던지는 쪽이 아니라 어댑터의 {@code llm.max-concurrent-calls} 슬롯 게이트가 정한다.
  * Curator가 다른 day를 모르는 것은 제약이 아니라 <b>병렬 실행의 대가로 받아들인 것</b>이고,
  * 그래서 전 day 중복 제거는 프롬프트가 아니라 그라운딩의 몫이다.
  *

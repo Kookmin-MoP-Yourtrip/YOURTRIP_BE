@@ -16,12 +16,11 @@ import org.springframework.core.io.ClassPathResource;
 /**
  * AI 실행기 크기와 다른 설정 사이의 부등식을 고정한다 (#178, 입장 제한 제거 이후).
  *
- * <p>입장 제한이 없어 요청이 몰리면 LLM 호출이 {@code aiAgentExecutor}에 쌓일 수 있다. 그때 안전한 것은 풀이 가득 찼을 때
- * {@code AbortPolicy}로 거절돼 에이전트가 해당 day(또는 Planner)를 폴백으로 처리하는 구조이고, 이 테스트는 그 전제가 되는
- * 값들을 묶는다.
+ * <p>입장 제한이 없어 요청이 몰려도 안전한 것은 요청 풀이 가득 찼을 때 {@code AbortPolicy}로 즉시 거절돼 429로 바뀌는
+ * 구조이고, 이 테스트는 그 전제가 되는 값들을 묶는다. LLM 호출은 풀이 없이 슬롯 게이트 앞에 서므로 별도 풀 부등식이 없다.
  * <ol>
  *   <li><b>요청 풀은 큐가 없다</b> — 큐가 있으면 풀에 들어가기 전의 대기가 예산 시계 밖에서 생겨 응답 최대 시간이 늘어난다</li>
- *   <li><b>LLM·요청 풀의 거부 정책은 {@code AbortPolicy}</b> — {@code CallerRunsPolicy}면 요청 스레드가 LLM 호출을 직접
+ *   <li><b>요청 풀의 거부 정책은 {@code AbortPolicy}</b> — {@code CallerRunsPolicy}면 Tomcat 워커가 요청을 직접
  *       돌려 서비스 전체 장애로 번진다(#178)</li>
  * </ol>
  *
@@ -40,20 +39,6 @@ class AiExecutorCapacityInvariantTest {
             assertThat(executor.getCorePoolSize()).isEqualTo(poolSize);
             assertThat(executor.getMaxPoolSize()).isEqualTo(poolSize);
             assertThat(executor.getThreadPoolExecutor().getQueue().remainingCapacity()).isZero();
-            assertThat(executor.getThreadPoolExecutor().getRejectedExecutionHandler())
-                .isInstanceOf(java.util.concurrent.ThreadPoolExecutor.AbortPolicy.class);
-        } finally {
-            executor.shutdown();
-        }
-    }
-
-    @Test
-    @DisplayName("LLM 실행기는 슬롯 수의 배수 스레드를 갖고 넘친 호출을 거부한다 — CallerRuns 가 아니다")
-    void agentExecutorAbortsWhenFull() throws IOException {
-        int slots = binderOf("application.yml").bind("llm.max-concurrent-calls", Integer.class).get();
-        var executor = AsyncConfig.agentExecutorFor(slots);
-        try {
-            assertThat(executor.getMaxPoolSize()).isEqualTo(slots * AsyncConfig.THREADS_PER_PERMIT);
             assertThat(executor.getThreadPoolExecutor().getRejectedExecutionHandler())
                 .isInstanceOf(java.util.concurrent.ThreadPoolExecutor.AbortPolicy.class);
         } finally {
