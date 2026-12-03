@@ -231,7 +231,7 @@ class OpenAiLlmClientTest {
             meterRegistry = new SimpleMeterRegistry();
             OpenAiLlmClient client = new OpenAiLlmClient(properties,
                 new LlmResponseParser(new ObjectMapper()),
-                new LlmRetryExecutor(properties, millis -> { }),
+                new LlmRetryExecutor(properties, new backend.yourtrip.global.ai.InstantDelayScheduler()),
                 new AiCourseMetrics(meterRegistry),
                 OpenAiChatTransport.create(wireMock.baseUrl(), "test-api-key", 10_000));
 

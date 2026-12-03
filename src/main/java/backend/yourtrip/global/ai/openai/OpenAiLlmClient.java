@@ -366,8 +366,8 @@ public class OpenAiLlmClient implements LlmClient {
      */
     private ChatCompletion callTransport(String agentName, ChatRequest request) {
         try {
-            return retryExecutor.execute(agentName, () -> transport.complete(request),
-                OpenAiLlmClient::isRetriable);
+            return retryExecutor.retrying(agentName, transport.exchange(request),
+                OpenAiLlmClient::isRetriable).block();
         } catch (LlmTransportException e) {
             throw e;
         } catch (RuntimeException e) {
