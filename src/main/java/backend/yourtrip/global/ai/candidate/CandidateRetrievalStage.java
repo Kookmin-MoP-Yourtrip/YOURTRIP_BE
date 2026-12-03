@@ -125,9 +125,9 @@ public class CandidateRetrievalStage {
         seedFutures.forEach(submitted -> pending.add(submitted.done()));
         pending.addAll(tourFutures);
         awaitAll(pending, deadline, "후보 공급");
+        List<CompletableFuture<SeedOutcome>> seedCalls = seedCalls(seedFutures);
         log.info(DIAGNOSIS_LOG, entryRemainingMs, geocodeMs, elapsedMs(callsStartNanos),
-            unfinished(seedFutures.stream().map(SubmittedSeeds::done).toList()), seedFutures.size(),
-            unfinished(tourFutures), tourFutures.size());
+            unfinished(seedCalls), seedCalls.size(), unfinished(tourFutures), tourFutures.size());
 
         List<SeedOutcome> seeds = collectSeeds(seedFutures);
         Map<Integer, List<TourOutcome>> tours = collectTours(tourCalls, tourFutures);
@@ -574,6 +574,23 @@ public class CandidateRetrievalStage {
 
     private static long elapsedMs(long startNanos) {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+    }
+
+    /**
+     * 진단 로그가 세는 시더 <b>호출</b> — 기본 질의와, 그 시점까지 시작된 수식어 질의의 원본 future.
+     *
+     * <p>그룹의 {@code done}으로 세면 "기본은 끝났고 수식어 둘이 대기 중"이 미완료 1/1 로 찍혀 TourAPI 쪽(호출
+     * 단위)과 단위가 어긋난다. 아직 시작되지 않은 수식어는 호출이 아니므로 세지 않는다.
+     */
+    private static List<CompletableFuture<SeedOutcome>> seedCalls(List<SubmittedSeeds> submitted) {
+        List<CompletableFuture<SeedOutcome>> calls = new ArrayList<>();
+        for (SubmittedSeeds seeds : submitted) {
+            calls.add(seeds.base());
+            if (isHarvestable(seeds.modifiers())) {
+                calls.addAll(seeds.modifiers().join());
+            }
+        }
+        return calls;
     }
 
     private static long unfinished(Collection<? extends CompletableFuture<?>> futures) {

@@ -675,6 +675,43 @@ class CandidateRetrievalStageTest {
             assertThat(modifierCalls).as("연인 키워드 → CAFE 수식어 2개").hasValue(2);
             assertThat(modifierCancelled).hasValue(2);
         }
+
+        /**
+         * 진단 로그의 시더 미완료 수는 호출 단위다. 그룹 단위로 세면 "기본은 끝났고 수식어 둘이 대기 중"이
+         * 1/1 로 찍혀 TourAPI 쪽(호출 단위)과 비교가 안 된다.
+         */
+        @Test
+        @DisplayName("진단 로그는 시더를 그룹이 아니라 호출 단위로 센다")
+        void diagnosisCountsSeedCalls() {
+            Logger logger = (Logger) LoggerFactory.getLogger(CandidateRetrievalStage.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+
+            when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
+                .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT)));
+            when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
+                .thenReturn(Mono.just(new NaverLocalSeedSource.BaseSeed(CandidateBatch.empty(), true)));
+            when(naverLocalSeedSource.fetch(anyString(), any(), any(), any(), any(), any()))
+                .thenReturn(Mono.never());
+
+            try {
+                stage.retrieve("경주", plan(day(1, SlotType.CAFE)), COUPLE,
+                    CourseDeadline.startingNow(Duration.ofMillis(200)));
+
+                assertThat(appender.list)
+                    .filteredOn(event -> event.getMessage()
+                        .equals(CandidateRetrievalStage.DIAGNOSIS_LOG))
+                    .singleElement()
+                    .satisfies(event -> {
+                        Object[] args = event.getArgumentArray();
+                        assertThat(args[3]).as("미완료 시더 호출 — 수식어 2").isEqualTo(2L);
+                        assertThat(args[4]).as("시더 호출 — 기본 1 + 수식어 2").isEqualTo(3);
+                    });
+            } finally {
+                logger.detachAppender(appender);
+            }
+        }
     }
 
     @Nested
