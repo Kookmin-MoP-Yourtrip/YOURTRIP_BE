@@ -319,6 +319,52 @@ class NaverLocalClientTest {
                 new NaverRateLimiter(1, 1, 0), registry);
         }
 
+        /** 초당 {@code permits}건 · 버스트 1 · 대기 상한 2초 — 두 번째 호출은 거절되지 않고 기다린다. */
+        private NaverLocalClient waiting(double permits) {
+            return new NaverLocalClient(
+                NaverConfig.buildNaverWebClient(wireMock.baseUrl(), "test-id", "test-secret"),
+                new NaverRateLimiter(permits, 1, 2_000), new SimpleMeterRegistry());
+        }
+
+        @Test
+        @DisplayName("차례가 뒤면 예약한 간격만큼 늦게 보낸다 — 대기는 스레드가 아니라 타이머가 한다")
+        void 예약한_간격만큼_늦게_보낸다() {
+            stubBody(twoItems());
+            NaverLocalClient client = waiting(5);  // 간격 200ms
+
+            long startedAt = System.nanoTime();
+            java.util.concurrent.CompletableFuture<NaverLocalResult> first =
+                client.searchMono("경주 카페", 5).toFuture();
+            java.util.concurrent.CompletableFuture<NaverLocalResult> second =
+                client.searchMono("경주 맛집", 5).toFuture();
+            // 두 호출 모두 구독만 하고 돌아왔다 — 호출 스레드는 기다리지 않았다.
+            long submitMs = (System.nanoTime() - startedAt) / 1_000_000;
+
+            assertThat(first.join()).isInstanceOf(NaverLocalResult.Found.class);
+            assertThat(second.join()).isInstanceOf(NaverLocalResult.Found.class);
+            long totalMs = (System.nanoTime() - startedAt) / 1_000_000;
+
+            assertThat(submitMs).as("제출이 제한기 대기를 끌어안으면 안 된다").isLessThan(150);
+            assertThat(totalMs).as("두 번째는 간격(200ms)을 기다린 뒤 나간다").isGreaterThanOrEqualTo(180);
+        }
+
+        @Test
+        @DisplayName("기다리는 중에 취소된 호출은 네이버에 나가지 않는다 — 마감에 끊긴 호출이 한도를 쓰지 않는다")
+        void 대기중_취소된_호출은_보내지_않는다() throws Exception {
+            stubBody(twoItems());
+            NaverLocalClient client = waiting(2);  // 간격 500ms
+
+            assertThat(client.search("경주 카페", 5)).isInstanceOf(NaverLocalResult.Found.class);
+            java.util.concurrent.CompletableFuture<NaverLocalResult> queued =
+                client.searchMono("경주 맛집", 5).toFuture();
+            queued.cancel(true);
+            Thread.sleep(800);
+
+            assertThat(wireMock.findAll(getRequestedFor(urlPathEqualTo("/search/v1/local"))))
+                .as("취소된 예약이 타이머 뒤에 그대로 나갔다면 취소가 전파되지 않은 것이다")
+                .hasSize(1);
+        }
+
         @Test
         @DisplayName("대기 상한을 넘긴 호출은 네이버에 보내지 않고 RATE_LIMITED 로 돌려준다")
         void 거절된_호출은_보내지_않는다() {
