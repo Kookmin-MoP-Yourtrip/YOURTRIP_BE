@@ -119,22 +119,23 @@ public class AiCoursePipeline {
         // 각자 예산을 다 쓸 수 있게 되어 전체 상한이 사라진다.
         CourseDeadline deadline = CourseDeadline.startingNow(budget);
 
-        PlannerPlan plan = timed(PipelineStage.PLANNER,
+        PlannerPlan plan = timed(PipelineStage.PLANNER, deadline,
             () -> planOrDefault(brief, deadline));
 
-        CandidatePool pool = timed(PipelineStage.CANDIDATE_RETRIEVAL,
+        CandidatePool pool = timed(PipelineStage.CANDIDATE_RETRIEVAL, deadline,
             () -> candidateRetrievalStage.retrieve(brief.location(), plan, brief.keywords(),
                 deadline));
 
-        List<CuratedDay> curated = timed(PipelineStage.CURATOR,
+        List<CuratedDay> curated = timed(PipelineStage.CURATOR, deadline,
             () -> curateWithFallback(plan, pool, brief.keywords(), deadline));
 
-        List<GroundedDay> grounded = timed(PipelineStage.GROUNDING,
+        List<GroundedDay> grounded = timed(PipelineStage.GROUNDING, deadline,
             () -> groundingStage.ground(brief.location(), curated, pool, deadline));
 
         requireAnyPlace(grounded, deadline);
 
-        Routed routed = timed(PipelineStage.ROUTE, () -> route(plan, grounded, brief.travelMode()));
+        Routed routed = timed(PipelineStage.ROUTE, deadline,
+            () -> route(plan, grounded, brief.travelMode()));
 
         return assemble(plan, routed);
     }
@@ -313,8 +314,12 @@ public class AiCoursePipeline {
      *
      * <p>{@code finally}에서 기록하는 이유는 <b>실패한 스테이지도 시간을 썼기 때문</b>이다.
      * 성공했을 때만 재면 "느려서 죽은" 구간이 지표에서 사라져, 202 전환 판단이 낙관적으로 기운다.
+     *
+     * <p>진입 시점의 잔여 예산도 함께 남긴다. 단계가 느렸는지, 앞 단계가 예산을 먹어 늦게
+     * 시작했는지를 가르기 위해서다({@code AiCourseMetrics.STAGE_BUDGET_REMAINING}).
      */
-    private <T> T timed(PipelineStage stage, Supplier<T> action) {
+    private <T> T timed(PipelineStage stage, CourseDeadline deadline, Supplier<T> action) {
+        metrics.stageBudgetRemaining(stage, deadline.remainingMs());
         long startNanos = System.nanoTime();
         try {
             return action.get();

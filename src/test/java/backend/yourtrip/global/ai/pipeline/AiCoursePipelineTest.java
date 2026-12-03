@@ -34,12 +34,14 @@ import backend.yourtrip.global.ai.route.RouteOptimizer;
 import backend.yourtrip.global.ai.route.SlotType;
 import backend.yourtrip.global.exception.BusinessException;
 import backend.yourtrip.global.exception.errorCode.AiCourseErrorCode;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -413,6 +415,45 @@ class AiCoursePipelineTest {
             // 단계별 값을 더해도 이 값이 되지 않는다 — 별도로 기록된다.
             assertThat(registry.get(AiCourseMetrics.REQUEST_DURATION).timer().count())
                 .isEqualTo(1);
+        }
+
+        /**
+         * 후보 공급이 늦게 시작했는지(앞 단계가 예산을 먹었는지)를 가르는 값이다. Planner 가 시간을 쓰면
+         * 후보 공급의 진입 잔여 예산이 그만큼 줄어든 채로 기록돼야 한다.
+         */
+        @Test
+        @DisplayName("단계마다 진입 시점의 잔여 예산을 기록하고, 앞 단계가 쓴 시간만큼 뒤 단계의 값이 줄어든다")
+        void recordsRemainingBudgetAtStageEntry() {
+            long plannerMs = 200;
+            PlannerPlan plan = plan(1, SlotType.ATTRACTION);
+            given(plannerAgent.plan(anyString(), anyInt(), anyList(), any())).willAnswer(invocation -> {
+                Thread.sleep(plannerMs);
+                return plan;
+            });
+            given(candidateRetrievalStage.retrieve(anyString(), any(), anyList(), any()))
+                .willReturn(CandidatePool.empty());
+            given(curatorAgent.curate(any(), any(), anyList(), any())).willReturn(List.of());
+            givenGrounded(List.of(groundedDay(1,
+                place("천마총", SlotType.ATTRACTION, CHEONMACHONG_LAT, CHEONMACHONG_LON))));
+
+            pipelineWithBudget(30_000).generate(CourseBrief.of(LOCATION, 1, KEYWORDS));
+
+            for (PipelineStage stage : PipelineStage.values()) {
+                assertThat(remainingBudget(stage).count())
+                    .as("%s 단계의 진입 잔여 예산이 기록되지 않았다", stage)
+                    .isEqualTo(1);
+            }
+            double plannerEntry = remainingBudget(PipelineStage.PLANNER).max(TimeUnit.MILLISECONDS);
+            double retrievalEntry =
+                remainingBudget(PipelineStage.CANDIDATE_RETRIEVAL).max(TimeUnit.MILLISECONDS);
+            assertThat(plannerEntry).isGreaterThan(29_000);
+            assertThat(plannerEntry - retrievalEntry).isGreaterThanOrEqualTo(plannerMs - 10);
+        }
+
+        private Timer remainingBudget(PipelineStage stage) {
+            return registry.get(AiCourseMetrics.STAGE_BUDGET_REMAINING)
+                .tag("stage", stage.name().toLowerCase())
+                .timer();
         }
 
         @Test
