@@ -141,6 +141,16 @@ Planner(컨셉·권역 설계)뿐이고, Curator(지역 상식 회상)와 PlaceP
 
 ### `LlmClient` 구현체는 직접 짜되, 전송 계층은 Spring AI로
 
+> **후속 결정 (전송 계층 교체)**: 이 절의 결정은 **번복됐다.** 전송 계층은 Spring AI가 아니라 `WebClient`
+> 직접 호출(`OpenAiChatTransport`)이고 Spring AI 의존은 빌드에서 제거됐다. 아래 본문은 당시 판단의 기록으로
+> 남긴다. 번복 사유는 셋이다. ① Spring AI의 `OpenAiChatModel.call`은 `RestClient`를 타는 블로킹 경로뿐이고
+> 논블로킹은 스트리밍(`Flux`)뿐이라, 요청 하나에 응답 하나인 이 호출을 비동기로 바꾸는 데 맞지 않았다.
+> ② 이 어댑터가 쓰는 필드는 몇 개뿐인데 라이브러리가 병합하는 기본값(`temperature 0.7`)·자체 재시도·오류 분류를
+> 전부 무력화하는 설정이 오히려 코드의 큰 부분이었다. ③ 이 절이 Spring AI에 요구한 유일한 기능(스키마를
+> `response_format.json_schema` API 필드로 전송)은 우리 DTO가 직접 하고, `OpenAiWireFormatTest`가 요청 본문
+> 전체를 교체 전후 동일하게 고정해 동작이 같음을 확인했다. 포트(`LlmClient`)와 그 위쪽 코드는 한 줄도 바뀌지
+> 않았다 — 이 절이 포트를 유지한 이유가 이런 교체를 위해서였다.
+
 **오케스트레이션(Planner→CandidateRetrieval→Curator→Grounding→RouteOptimizer)은 어떤 프레임워크를
 쓰든 항상 직접 짜야 하는 도메인 로직이다.** Spring AI(`ChatModel`/`ChatClient`)나 LangChain4j(`ChatLanguageModel`)가
 실제로 대신해주는 부분은 "벤더 SDK 차이를 가리는 통일 인터페이스"뿐이고, 이건 이미 `LlmClient`로

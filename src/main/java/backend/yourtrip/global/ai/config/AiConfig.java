@@ -10,8 +10,8 @@ import org.springframework.context.annotation.Configuration;
  * 이 저장소의 나머지 설정이 전부 {@code @Value} 방식이라 전역 스캔을 켜면 <b>어떤 클래스가
  * 프로퍼티 바인딩 대상인지가 보이지 않게 되기 때문</b>이다. 등록 지점이 한 곳이면 목록이 곧 문서가 된다.
  *
- * <p><b>여기에 Spring AI 타입을 두지 않는다.</b> {@code OpenAiApi}·{@code OpenAiChatModel} 조립은
- * {@code ai.openai.OpenAiLlmClient} 안에서 끝내, 벤더 SDK가 어댑터 파일 하나를 벗어나지 않게 한다.
+ * <p><b>여기에 OpenAI 어댑터 타입을 두지 않는다.</b> 전송·요청/응답 DTO 조립은
+ * {@code ai.openai} 패키지 안에서 끝내, 벤더 전선 형식이 어댑터 패키지를 벗어나지 않게 한다.
  * 이 규칙은 {@code LlmPortIsolationTest}가 테스트로 강제한다.
  */
 @Configuration

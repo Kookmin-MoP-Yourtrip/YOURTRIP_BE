@@ -12,8 +12,8 @@ import java.util.concurrent.Executor;
  * {@code public final class}라 Mockito로 묶을 수 없어 LLM 호출부의 단위 테스트가 원천적으로
  * 불가능했다. 3~7단계에서 만들 에이전트들이 이 포트에만 의존하면 그 제약을 물려받지 않는다.
  *
- * <p>구현체는 {@code backend.yourtrip.global.ai.openai.OpenAiLlmClient} 하나이며, Spring AI는
- * 그 어댑터 안에만 갇힌다.
+ * <p>구현체는 {@code backend.yourtrip.global.ai.openai.OpenAiLlmClient} 하나이며, OpenAI 전선 형식
+ * (요청·응답 DTO와 WebClient 전송)은 그 어댑터 패키지 안에만 갇힌다.
  *
  * <p>설계 근거: {@code docs/tasks/ai-course-create/design/LLM-연동.md} "벤더 중립 LLM 추상화"
  *

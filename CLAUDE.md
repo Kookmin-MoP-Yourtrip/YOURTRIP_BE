@@ -71,7 +71,7 @@ YOURTRIP_BE/
 - **DB**: PostgreSQL + Spring Data JPA (Hibernate) — 테스트만 H2 인메모리(PostgreSQL 호환 모드)
 - **캐시**: Redis (Spring Data Redis + Lettuce) — 인기 코스 목록/상세 캐싱, 조회수 카운터, 랭킹 갱신 분산 락. 캐시 실패는 `RedisCacheErrorHandler`가 잡아 DB 폴백으로 처리한다
 - **모니터링**: Spring Boot Actuator + Micrometer Prometheus (`/actuator/prometheus`) — 로컬은 docker-compose의 Prometheus/Grafana로 관측 ([monitoring.md](docs/guide/monitoring.md))
-- **AI**: OpenAI (Spring AI 1.1.x를 어댑터 내부 전송 계층으로만 사용, `gpt-5.6-luna`/`gpt-5-nano`) — 멀티 에이전트 코스 생성 파이프라인 (`global/ai`, [docs/tasks/ai-course-create/ROADMAP.md](docs/tasks/ai-course-create/ROADMAP.md))
+- **AI**: OpenAI (별도 SDK 없이 WebClient로 chat completions를 직접 호출 — `OpenAiChatTransport`, `gpt-5.6-luna`/`gpt-5-nano`) — 멀티 에이전트 코스 생성 파이프라인 (`global/ai`, [docs/tasks/ai-course-create/ROADMAP.md](docs/tasks/ai-course-create/ROADMAP.md))
 - **외부 연동**: Kakao(자체 WebClient 클라이언트, 전용 SDK 없음 — 지도/장소 검색만 사용, 카카오 로그인은 제거됨), AWS SDK v2(S3 + CloudFront Signed URL), Spring Mail
 - **문서화**: springdoc-openapi 2.6.0 (Swagger UI: `/swagger-ui.html`)
 
