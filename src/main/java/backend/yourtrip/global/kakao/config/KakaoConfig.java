@@ -69,6 +69,10 @@ public class KakaoConfig {
             .pendingAcquireTimeout(PENDING_ACQUIRE_TIMEOUT)
             .maxIdleTime(MAX_IDLE_TIME)
             .maxLifeTime(MAX_LIFE_TIME)
+            // 장소 API 호출이 풀 스레드 없이 논블로킹으로 돌면서 동시 호출 수의 상한이 스레드 16개에서
+            // 이 커넥션 풀로 옮겨 왔다. 그래서 활성·대기 커넥션 수를 지표로 내보낸다
+            // (reactor.netty.connection.provider.*{name=kakao}).
+            .metrics(true)
             .build();
 
         HttpClient httpClient = HttpClient.create(connectionProvider)
