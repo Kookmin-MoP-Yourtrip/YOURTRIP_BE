@@ -64,7 +64,20 @@ Planner p50이 r70에서 25.7초다. 예산 35초에서 빼면 후보 공급은 
 | 제한기 거절 | ③ | `naver.local.throttle.wait{result=rejected}` |
 | 504 요청별 후보 공급 상태 | ①~④ | 진단 로그(`CandidateRetrievalStage.DIAGNOSIS_LOG`) — 504 로그와 같은 스레드의 직전 줄 |
 
-이 측정은 **비동기 전환의 기준선**도 겸한다. 전환 뒤 같은 계측·같은 시드로 다시 재서 전후를 비교한다.
+이 측정은 **비동기 전환의 기준선**도 겸한다. **기준선 JAR은 커밋 `4cff651`로 고정한다** — 그 뒤 전환에서 장소 API 풀과 풀 계측(`ai.place.task.*`)이 함께 사라졌기 때문이다.
+
+### 3-1. 전환 뒤 측정 — 신호가 바뀐다
+
+같은 시드·같은 도착률로 재되, 풀이 없으므로 ①·②의 신호를 다음으로 바꿔 읽는다.
+
+| 원인 | 기준선(`4cff651`) | 전환 뒤 |
+|---|---|---|
+| ① 동시 호출 포화 | `ai.place.task.queue.wait`·`ai.place.task.run{mode=caller_runs}` | `reactor.netty.connection.provider.pending.connections{name=kakao\|naver\|tour}` 최대, 커넥션 획득 실패로 생긴 `TRANSPORT_ERROR` 수 |
+| ② 대기의 스레드 점유 | 제한기 대기 합 ÷ 풀 작업 실행 합 | 해당 없음 — 대기가 스레드를 쥐지 않는다. 제한기 대기 분포(`naver.local.throttle.wait`)만 비교한다 |
+| ③ 네이버 한도 | 그대로 | 그대로 |
+| ④ 늦은 시작 | 그대로 | 그대로 |
+
+진단 로그의 시더 미완료 수는 **호출 단위**(기본 질의 + 시작된 수식어 질의)다. TourAPI 쪽과 단위가 같다.
 
 ## 4. 판정 기준 (측정 전 고정)
 
