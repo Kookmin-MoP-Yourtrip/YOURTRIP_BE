@@ -547,7 +547,7 @@ class AreaQueryStrategyProbeTest {
             new AiCourseMetrics(new SimpleMeterRegistry()),
             OpenAiChatTransport.create(properties.openai().baseUrl(), apiKey,
                 properties.timeoutMs()));
-        return new PlannerAgent(llmClient, new PromptLoader(), Runnable::run);
+        return new PlannerAgent(llmClient, new PromptLoader());
     }
 
     /** 정렬된 목록의 중앙값. 평균이 아닌 이유는 먼 이상치 하나가 locality 판정을 뒤집어서다. */

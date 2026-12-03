@@ -53,7 +53,6 @@ import java.time.Duration;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -330,9 +329,9 @@ class AiCourseStagesStubIntegrationTest {
                 new CuratorResponse.Choice(1, null),
                 new CuratorResponse.Choice(0, null)))));
 
-            PlannerAgent planner = new PlannerAgent(llmClient, new PromptLoader(), Runnable::run);
+            PlannerAgent planner = new PlannerAgent(llmClient, new PromptLoader());
             CuratorAgent curator =
-                new CuratorAgent(llmClient, new PromptLoader(), metrics, Runnable::run);
+                new CuratorAgent(llmClient, new PromptLoader(), metrics);
 
             PlannerPlan plan = planner.plan("경주", 1, List.of(KeywordType.HEALING),
                 CourseDeadline.unbounded());
@@ -370,7 +369,7 @@ class AiCourseStagesStubIntegrationTest {
                     List.of("ATTRACTION", "CAFE", "STROLL"))));
             llmClient.curator = new CuratorResponse(List.of());
 
-            PlannerPlan plan = new PlannerAgent(llmClient, new PromptLoader(), Runnable::run)
+            PlannerPlan plan = new PlannerAgent(llmClient, new PromptLoader())
                 .plan("경주", 1, List.of(), CourseDeadline.unbounded());
 
             assertThat(plan.days().getFirst().slots()).contains(SlotType.MEAL);
@@ -394,9 +393,9 @@ class AiCourseStagesStubIntegrationTest {
 
         private AiCoursePipeline pipeline() {
             return new AiCoursePipeline(
-                new PlannerAgent(llmClient, new PromptLoader(), Runnable::run),
+                new PlannerAgent(llmClient, new PromptLoader()),
                 retrievalStage,
-                new CuratorAgent(llmClient, new PromptLoader(), metrics, Runnable::run),
+                new CuratorAgent(llmClient, new PromptLoader(), metrics),
                 groundingStage, new RouteOptimizer(), metrics,
                 new AiCourseProperties(30_000));
         }
@@ -519,7 +518,7 @@ class AiCourseStagesStubIntegrationTest {
         }
 
         @Override
-        public <T> CompletableFuture<T> generateAsync(LlmCall<T> call, Executor executor) {
+        public <T> CompletableFuture<T> generateAsync(LlmCall<T> call) {
             return CompletableFuture.completedFuture(generate(call));
         }
     }

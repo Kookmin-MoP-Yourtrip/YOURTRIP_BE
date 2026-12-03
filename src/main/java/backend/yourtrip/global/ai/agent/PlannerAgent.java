@@ -16,11 +16,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -54,13 +52,10 @@ public class PlannerAgent {
 
     private final LlmClient llmClient;
     private final PromptLoader promptLoader;
-    private final Executor aiAgentExecutor;
 
-    public PlannerAgent(LlmClient llmClient, PromptLoader promptLoader,
-        @Qualifier("aiAgentExecutor") Executor aiAgentExecutor) {
+    public PlannerAgent(LlmClient llmClient, PromptLoader promptLoader) {
         this.llmClient = llmClient;
         this.promptLoader = promptLoader;
-        this.aiAgentExecutor = aiAgentExecutor;
     }
 
     public PlannerPlan plan(String location, int days, List<KeywordType> keywords,
@@ -103,7 +98,7 @@ public class PlannerAgent {
      * 있고, 그 상한만으로는 "Planner에서 이미 예산의 절반을 썼다"를 표현할 수도 없다.
      */
     private PlannerResponse await(LlmCall<PlannerResponse> call, CourseDeadline deadline) {
-        CompletableFuture<PlannerResponse> future = llmClient.generateAsync(call, aiAgentExecutor);
+        CompletableFuture<PlannerResponse> future = llmClient.generateAsync(call);
         try {
             return future.get(deadline.remainingMs(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {

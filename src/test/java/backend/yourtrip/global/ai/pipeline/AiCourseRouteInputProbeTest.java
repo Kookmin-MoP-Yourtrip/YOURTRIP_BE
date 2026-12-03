@@ -352,11 +352,11 @@ class AiCourseRouteInputProbeTest {
             "https://apis.data.go.kr/B551011/KorService2"), tourKey);
 
         return new AiCoursePipeline(
-            new PlannerAgent(llmClient, promptLoader, Runnable::run),
+            new PlannerAgent(llmClient, promptLoader),
             new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
                 new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient),
                 metrics),
-            new CuratorAgent(llmClient, promptLoader, metrics, Runnable::run),
+            new CuratorAgent(llmClient, promptLoader, metrics),
             new GroundingStage(kakaoClient, metrics),
             routeOptimizer,
             metrics,

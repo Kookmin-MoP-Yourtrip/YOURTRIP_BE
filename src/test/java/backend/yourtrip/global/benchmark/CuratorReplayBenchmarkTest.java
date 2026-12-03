@@ -151,7 +151,7 @@ class CuratorReplayBenchmarkTest {
         AiCourseMetrics metrics = new AiCourseMetrics(new SimpleMeterRegistry());
         OpenAiLlmClient llmClient = llmClient(openAiKey, "low", metrics);
         PromptLoader promptLoader = new PromptLoader();
-        PlannerAgent planner = new PlannerAgent(llmClient, promptLoader, Runnable::run);
+        PlannerAgent planner = new PlannerAgent(llmClient, promptLoader);
         CandidateRetrievalStage retrieval = retrievalStage(naverId, naverSecret, tourKey, kakaoKey,
             metrics);
 

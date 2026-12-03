@@ -220,7 +220,7 @@ class OpenAiLlmClientTest {
         }
 
         @Test
-        @DisplayName("HTTP 대기 중 인터럽트되면 재시도하지 않는다 — IOException 으로 번역돼도 재시도 대상이 아니다 (이슈 #176)")
+        @DisplayName("HTTP 대기 중 인터럽트되면 재시도하지 않고 인터럽트로 보고한다 (이슈 #176)")
         void doesNotRetryWhenInterrupted() throws Exception {
             wireMock.stubFor(post(urlPathEqualTo(COMPLETIONS_PATH))
                 .willReturn(okJson(completion("{\\\"title\\\":\\\"t\\\"}", "stop"))
@@ -254,13 +254,14 @@ class OpenAiLlmClientTest {
             worker.interrupt();
             worker.join(10_000);
 
-            // 오분류되면 남은 시도가 인터럽트 표시 때문에 서버에 닿지도 못하고 즉시 실패하며 루프를
-            // 끝까지 돈다 — 요청은 1건뿐인데 "전송 재시도 3회를 모두 소진했다"로 보고돼, 취소가
-            // 네트워크 장애처럼 기록된다.
+            // 취소가 재시도 대상으로 오분류되면 "전송 재시도 3회를 모두 소진했다"로 보고돼 취소가 네트워크 장애처럼
+            // 기록된다(종전 RestClient 시절의 결함). 취소는 재시도 판정에 올라오지 않고 구독 취소로 흘러 사슬이 거기서
+            // 멈춘다 — 소진(3회)이 아니고, 원인에 인터럽트가 남으며, 다음 요청이 나가지 않는다.
             assertThat(thrown.get())
                 .isInstanceOf(LlmTransportException.class)
+                .hasRootCauseInstanceOf(InterruptedException.class)
                 .satisfies(t -> assertThat(((LlmTransportException) t).getAttempts())
-                    .as("취소된 호출은 첫 시도에서 멈춰야 한다").isEqualTo(1));
+                    .as("소진으로 보고되면 안 된다").isLessThan(3));
             assertThat(requestCount()).isEqualTo(1);
         }
     }
@@ -407,7 +408,7 @@ class OpenAiLlmClientTest {
 
             // 0 등록이 없으면 #108 재실측에서 "타임아웃 0건"과 "시계열 없음"이 구분되지 않는다.
             for (String result : List.of(AiCourseMetrics.PERMIT_ACQUIRED,
-                AiCourseMetrics.PERMIT_TIMEOUT, AiCourseMetrics.PERMIT_INTERRUPTED)) {
+                AiCourseMetrics.PERMIT_TIMEOUT, AiCourseMetrics.PERMIT_CANCELLED)) {
                 assertThat(permitWaitTimer(result)).as(result).isNotNull();
                 assertThat(permitWaitTimer(result).count()).as(result).isZero();
             }

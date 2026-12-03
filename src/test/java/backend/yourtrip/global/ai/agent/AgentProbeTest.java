@@ -104,8 +104,8 @@ class AgentProbeTest {
                 properties.timeoutMs()));
 
         PromptLoader promptLoader = new PromptLoader();
-        PlannerAgent planner = new PlannerAgent(llmClient, promptLoader, Runnable::run);
-        CuratorAgent curator = new CuratorAgent(llmClient, promptLoader, metrics, Runnable::run);
+        PlannerAgent planner = new PlannerAgent(llmClient, promptLoader);
+        CuratorAgent curator = new CuratorAgent(llmClient, promptLoader, metrics);
         CandidateRetrievalStage retrieval = retrievalStage(naverId, naverSecret, tourKey, kakaoKey,
             metrics);
 

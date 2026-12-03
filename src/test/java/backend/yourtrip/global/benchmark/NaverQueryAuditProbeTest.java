@@ -297,8 +297,7 @@ class NaverQueryAuditProbeTest {
             tourKey));
         CandidateRetrievalStage stage = new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
             seedSource, tourSource, metrics);
-        PlannerAgent planner = PipelineBenchmarkWiring.planner(registry, openAiKey, LIMITS,
-            Runnable::run);
+        PlannerAgent planner = PipelineBenchmarkWiring.planner(registry, openAiKey, LIMITS);
 
         List<SpecRow> rows = new ArrayList<>();
         try {
