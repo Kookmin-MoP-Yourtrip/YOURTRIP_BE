@@ -34,9 +34,9 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Planner·Curator는 {@code future.get(remainingMs)}로 기다리다 마감되면 그냥 돌아선다. 남은
  * 호출을 멈추려면 취소 수단이 실제로 무엇을 끊는지 알아야 방식을 고를 수 있다. 라이브러리 문서의
- * 문장이 아니라 <b>이 저장소의 실제 배선</b>(reactor-netty 요청 팩토리 + 세마포어 + 재시도)으로
+ * 문장이 아니라 <b>이 저장소의 실제 배선</b>(WebClient + reactor-netty + 세마포어 + 재시도)으로
  * 확인한다 — 이 어댑터는 이미 "문서상 기본값과 실제 HTTP 스택이 달랐던" 이력이 있다
- * ({@link OpenAiLlmClient#buildChatModel} 주석).
+ * ({@link OpenAiChatTransport#create} 주석).
  *
  * <p>모든 시나리오에서 WireMock 은 응답을 {@link #SLOW_MS} 늦게 준다. 마감을 흉내 내는 취소·인터럽트는
  * {@link #CANCEL_AFTER_MS}에 건다. <b>슬롯({@code in_use})이 언제 비는가</b>가 판정 기준이다 — 남은
@@ -169,17 +169,18 @@ class LlmCallCancellationLearningTest {
     }
 
     @Test
-    @DisplayName("Q2-1. 인터럽트된 HTTP 호출은 IOException 으로 번역돼 나오고 인터럽트 표시는 다시 켜진다")
-    void interruptedHttpCallSurfacesAsIoException() throws Exception {
+    @DisplayName("Q2-1. 인터럽트된 HTTP 호출은 InterruptedException 을 원인으로 하는 예외로 나오고 인터럽트 표시는 켜져 있다")
+    void interruptedHttpCallSurfacesWithInterruptedCause() throws Exception {
         stubSlowSuccess();
-        var chatModel = OpenAiLlmClient.buildChatModel(wireMock.baseUrl(), "test-api-key", 10_000);
-        var prompt = new org.springframework.ai.chat.prompt.Prompt("user",
-            org.springframework.ai.openai.OpenAiChatOptions.builder().model("gpt-test").build());
+        var transport = OpenAiChatTransport.create(wireMock.baseUrl(), "test-api-key", 10_000);
+        var request = new OpenAiChatTransport.ChatRequest("gpt-test",
+            java.util.List.of(new OpenAiChatTransport.Message("user", "user")),
+            null, null, null, null, false);
         AtomicReference<Throwable> thrown = new AtomicReference<>();
         AtomicReference<Boolean> flag = new AtomicReference<>();
         Thread worker = Thread.ofPlatform().start(() -> {
             try {
-                chatModel.call(prompt);
+                transport.complete(request);
             } catch (Throwable t) {
                 thrown.set(t);
                 flag.set(Thread.currentThread().isInterrupted());
@@ -191,8 +192,11 @@ class LlmCallCancellationLearningTest {
         worker.join(SLOW_MS * 2);
 
         System.out.printf("[Q2-1] 예외 체인: %s, 인터럽트 표시: %s%n", chain(thrown.get()), flag.get());
-        assertThat(hasCause(thrown.get(), java.io.IOException.class))
-            .as("번역 형태를 고정한다 — isRetriable 이 IOException 규칙보다 인터럽트를 먼저 걸러야 하는 이유다")
+        // WebClient 를 block() 하면 Reactor 가 구독을 취소하고 InterruptedException 을 ReactiveException 으로
+        // 감싸 던진다. 종전(Spring AI·RestClient)에는 이 자리가 IOException 이었다 — 번역 형태가 바뀌었어도
+        // isRetriable 은 체인 어디에서든 InterruptedException 을 만나면 재시도 대상에서 빼므로 결과는 같다.
+        assertThat(hasCause(thrown.get(), InterruptedException.class))
+            .as("번역 형태를 고정한다 — isRetriable 이 체인 순회보다 인터럽트를 먼저 걸러야 하는 이유다")
             .isTrue();
         assertThat(flag.get()).as("인터럽트 표시가 살아 있어야 다음 백오프 sleep 이 즉시 깨진다").isTrue();
     }
@@ -266,7 +270,7 @@ class LlmCallCancellationLearningTest {
         registry = new SimpleMeterRegistry();
         current = new OpenAiLlmClient(properties, new LlmResponseParser(new ObjectMapper()),
             new LlmRetryExecutor(properties), new AiCourseMetrics(registry),
-            OpenAiLlmClient.buildChatModel(wireMock.baseUrl(), "test-api-key", timeoutMs));
+            OpenAiChatTransport.create(wireMock.baseUrl(), "test-api-key", timeoutMs));
         return current;
     }
 

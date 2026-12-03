@@ -31,7 +31,7 @@ import org.springframework.validation.beanvalidation.LocalValidatorFactoryBean;
  * <p>{@code @SpringBootTest}를 쓰지 않는 이유는 이 저장소의 통합 테스트가 아직 실제 DB/Redis를
  * 요구해서다({@code src/test/resources/application-test.yml} 주석). 확인하려는 것이 프로퍼티
  * 바인딩이지 빈 배선이 아니므로 {@code Binder}로 충분하다 —
- * {@code SpringAiStructuredOutputVerificationTest}가 세운 선례와 같은 판단이다.
+ * {@code OpenAiStructuredOutputVerificationTest}가 세운 선례와 같은 판단이다.
  */
 @DisplayName("AiLlmProperties 바인딩 (ROADMAP 2-3)")
 class AiLlmPropertiesTest {

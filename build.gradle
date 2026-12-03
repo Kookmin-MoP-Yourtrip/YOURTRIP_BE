@@ -96,14 +96,9 @@ dependencies {
     implementation 'software.amazon.awssdk:s3'
     implementation 'software.amazon.awssdk:cloudfront' // CloudFrontUtilities (Signed URL 발급), CloudFrontClient (invalidation)
 
-    // AI 코스 생성 멀티 에이전트 파이프라인용 LLM 전송 계층.
-    // 2.0.x가 아니라 1.1.x인 이유: Spring AI 2.0은 Spring Boot 4.0/4.1을 요구하는데 이 레포는
-    // Boot 3.5.7이다. 1.1.x는 Boot 3.4/3.5를 지원하고, 이번 설계가 Spring AI에 요구하는 유일한
-    // 기능(JSON 스키마를 프롬프트 텍스트가 아니라 response_format.json_schema API 필드로 전송)이
-    // 1.1.x에 이미 들어 있어 기능 손해가 없다.
-    // Boot 4 이전은 별도 작업으로 분리했다 (docs/tasks/ai-course-create/ROADMAP.md 참고).
-    implementation platform('org.springframework.ai:spring-ai-bom:1.1.8')
-    implementation 'org.springframework.ai:spring-ai-starter-model-openai'
+    // AI 코스 생성의 LLM 호출(OpenAiChatTransport)은 별도 SDK 없이 WebClient 로 직접 나간다.
+    // 종전에는 여기에 Spring AI(spring-ai-starter-model-openai 1.1.x)가 있었다 — 전송 계층을 직접
+    // 소유하는 쪽으로 바꾸면서 걷어냈다(근거는 OpenAiChatTransport 클래스 주석).
 }
 
 compileJava {
@@ -153,7 +148,7 @@ tasks.named('test') {
     // @Tag("benchmark")가 붙는 이유는 두 가지이고, 둘 다 일반 빌드/CI에 넣으면 안 되는 사유다.
     //   ① 느리다 — SigningBenchmarkTest는 openssl 프로세스 호출과 12,000회 반복 서명을,
     //      RouteOptimizerBenchmarkTest는 순열 수만큼의 반복 측정을 포함한다.
-    //   ② 돈과 쿼터를 쓴다 — AiHallucinationBaselineTest와 SpringAiStructuredOutputVerificationTest의
+    //   ② 돈과 쿼터를 쓴다 — AiHallucinationBaselineTest와 OpenAiStructuredOutputVerificationTest의
     //      실 API 케이스는 OpenAI를 실제로 호출한다. CI가 매 푸시마다 돌리면 안 된다.
     // 아래 `benchmarkTest` 태스크(`./gradlew benchmarkTest`)로만 명시적으로 돌린다.
     useJUnitPlatform {

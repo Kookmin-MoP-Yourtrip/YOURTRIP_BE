@@ -92,29 +92,6 @@ spring:
           # max-wait 기본값은 무한대기이므로 반드시 명시한다.
           max-wait: 1000ms
 
-  ai:
-    # spring-ai-starter-model-openai는 chat 하나가 아니라 OpenAI의 모든 모델 타입(embedding,
-    # image, moderation, audio speech/transcription)을 자동 구성하고, 그 전부가 기동 시점에
-    # API 키를 요구한다. 키가 없으면 openAiAudioSpeechModel 빈 생성에서 컨텍스트가 통째로
-    # 깨진다(실제로 확인함). 이 파이프라인이 쓰는 것은 chat 뿐이므로 나머지는 전부 끈다.
-    model:
-      embedding: none
-      image: none
-      moderation: none
-      audio:
-        speech: none
-        transcription: none
-      # chat도 끈 채로 둔다. 2단계에서 이걸 openai로 켜는 대신, OpenAiLlmClient 어댑터가
-      # OpenAiApi/OpenAiChatModel을 직접 조립하는 쪽을 택했다. 근거는 셋이다.
-      #   ① auto-config를 켜면 spring.ai.openai.api-key가 기동 필수가 되어, 키 없는 환경에서
-      #      bootRun이 실패한다 — AI 경로를 건드리지 않는 2단계가 동작 변화를 만들게 된다.
-      #   ② 이 파이프라인은 agent마다 model/temperature/max-tokens/스키마가 다르다.
-      #      auto-config의 defaultOptions 하나로는 표현되지 않아 어차피 호출마다 옵션을 만든다.
-      #   ③ baseUrl을 주입할 수 있어야 WireMock으로 어댑터를 테스트할 수 있다
-      #      (0-3 검증 테스트가 이미 이 방식으로 스키마 전송 경로를 확인했다).
-      # 결과적으로 LLM 설정 표면이 spring.ai.*와 llm.* 두 곳으로 갈리지 않고 llm.* 하나로 모인다.
-      chat: none
-
 jwt:
   secret: ${JWT_SECRET}
 
@@ -257,7 +234,7 @@ llm:
 
   retry:
     # 전송 계층(429/5xx). 이 값이 실제 HTTP 시도 횟수와 정확히 일치해야 한다 —
-    # Spring AI의 RetryTemplate과 HTTP 클라이언트의 자체 재시도를 모두 끈 이유가 그것이다.
+    # HTTP 클라이언트(reactor-netty)에 상태 코드 기반 자동 재시도가 없는 이유가 그것이다.
     attempts: 3
     # 의미 계층(200인데 깨진 응답). 초회 + 보정 1회.
     # 2-6 baseline 측정에서는 재시도가 파싱 실패를 가리지 않도록 1로 내려 잰다.

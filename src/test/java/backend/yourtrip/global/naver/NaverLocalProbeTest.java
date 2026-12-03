@@ -41,7 +41,7 @@ import reactor.netty.http.client.HttpClient;
  * <p><b>이 프로브는 판정용이지 회귀 테스트가 아니다.</b> 외부 응답에 의존하므로 단언은 "이 설계가
  * 성립하려면 반드시 참이어야 하는 것"에만 걸고, 나머지는 {@code System.out}으로 덤프해 사람이 읽는다.
  * 그래서 {@code @Tag("benchmark")}로 일반 빌드에서 제외한다
- * ({@code SpringAiStructuredOutputVerificationTest}가 만든 선례).
+ * ({@code OpenAiStructuredOutputVerificationTest}가 만든 선례).
  *
  * <p>Spring 컨텍스트를 쓰지 않으므로 spring-dotenv 가 동작하지 않는다 — 실제 환경변수 → 레포 루트
  * {@code .env} 순으로 키를 찾고, 없으면 {@code assumeTrue}로 스킵한다.

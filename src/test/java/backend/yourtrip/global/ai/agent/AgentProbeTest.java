@@ -15,6 +15,7 @@ import backend.yourtrip.global.ai.candidate.CandidateSourceType;
 import backend.yourtrip.global.ai.candidate.NaverLocalSeedSource;
 import backend.yourtrip.global.ai.candidate.TourApiSource;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.pipeline.CuratedDay;
 import backend.yourtrip.global.ai.pipeline.CuratedPlace;
@@ -99,7 +100,7 @@ class AgentProbeTest {
         AiLlmProperties properties = probeProperties(openAiKey);
         OpenAiLlmClient llmClient = new OpenAiLlmClient(properties,
             new LlmResponseParser(new ObjectMapper()), new LlmRetryExecutor(properties), metrics,
-            OpenAiLlmClient.buildChatModel(properties.openai().baseUrl(), openAiKey,
+            OpenAiChatTransport.create(properties.openai().baseUrl(), openAiKey,
                 properties.timeoutMs()));
 
         PromptLoader promptLoader = new PromptLoader();

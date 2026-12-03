@@ -30,6 +30,7 @@ import backend.yourtrip.global.ai.config.AiLlmProperties;
 import backend.yourtrip.global.ai.exception.LlmParseException;
 import backend.yourtrip.global.ai.exception.LlmTransportException;
 import backend.yourtrip.global.ai.exception.LlmTruncatedResponseException;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.benchmark.LegacyGeminiCourseDto.DayScheduleDto;
 import backend.yourtrip.global.benchmark.LegacyGeminiCourseDto.PlaceDto;
@@ -288,7 +289,7 @@ class AiHallucinationBaselineTest {
             // 하네스는 스프링 컨텍스트를 띄우지 않으므로 레지스트리도 직접 만든다. 측정에는
             // 쓰지 않고, 어댑터가 요구하는 협력자를 채우기 위한 것이다.
             new AiCourseMetrics(new SimpleMeterRegistry()),
-            OpenAiLlmClient.buildChatModel(llmProperties.openai().baseUrl(), openAiKey,
+            OpenAiChatTransport.create(llmProperties.openai().baseUrl(), openAiKey,
                 llmProperties.timeoutMs()));
 
         KakaoLocalClient kakaoLocalClient = new KakaoLocalClient(

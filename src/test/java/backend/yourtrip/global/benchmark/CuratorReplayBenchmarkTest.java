@@ -24,6 +24,7 @@ import backend.yourtrip.global.ai.candidate.NaverLocalSeedSource;
 import backend.yourtrip.global.ai.candidate.PlaceNameNormalizer;
 import backend.yourtrip.global.ai.candidate.TourApiSource;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.pipeline.CuratedPlace;
 import backend.yourtrip.global.ai.pipeline.CuratedSlot;
@@ -300,7 +301,7 @@ class CuratorReplayBenchmarkTest {
      * 부르면 {@code limit − remaining}이 곧 이 요청 하나가 잡힌 양이다. 미리 잡는다면 두 조건의 차이가
      * 약 3,072, 실제 출력만 센다면 차이가 0 근처다.
      *
-     * <p>어댑터(Spring AI)는 응답 헤더를 드러내지 않으므로 이 측정만 HTTP 를 직접 부른다. 요청 본문은
+     * <p>어댑터는 응답 헤더를 드러내지 않으므로 이 측정만 HTTP 를 직접 부른다. 요청 본문은
      * 어댑터가 보내는 것과 같은 필드(모델·스키마 strict·추론 강도 low)로 맞춘다.
      */
     @Test
@@ -634,7 +635,7 @@ class CuratorReplayBenchmarkTest {
             new AiLlmProperties.OpenAi(apiKey, "https://api.openai.com"));
         return new OpenAiLlmClient(properties, new LlmResponseParser(new ObjectMapper()),
             new LlmRetryExecutor(properties), metrics,
-            OpenAiLlmClient.buildChatModel(properties.openai().baseUrl(), apiKey,
+            OpenAiChatTransport.create(properties.openai().baseUrl(), apiKey,
                 properties.timeoutMs()));
     }
 

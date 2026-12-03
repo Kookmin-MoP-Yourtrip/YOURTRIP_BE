@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
  * <p><b>Spring 컨텍스트를 띄우지 않는다.</b> {@code application-test.yml}이 DB·Redis는
  * 실제 인스턴스를 전제하고 있어 컨텍스트를 띄우면 인프라가 필요해지는데, 이 테스트가
  * 확인하려는 것은 클라이언트 한 개의 동작이라 그 비용이 정당화되지 않는다
- * ({@code SpringAiStructuredOutputVerificationTest}가 만든 선례).
+ * ({@code OpenAiStructuredOutputVerificationTest}가 만든 선례).
  *
  * <p>대신 WebClient는 {@link KakaoConfig#buildKakaoWebClient}로 조립한다 — 프로덕션과
  * 같은 타임아웃·커넥션 풀 설정 위에서 검증해야 의미가 있기 때문이다.

@@ -17,6 +17,7 @@ import backend.yourtrip.global.ai.candidate.PlaceCandidate;
 import backend.yourtrip.global.ai.candidate.PlaceNameNormalizer;
 import backend.yourtrip.global.ai.candidate.TourApiSource;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.pipeline.CuratedDay;
 import backend.yourtrip.global.ai.pipeline.CuratedPlace;
@@ -505,7 +506,7 @@ class CuratorOrderSensitivityProbeTest {
         AiLlmProperties properties = probeProperties(openAiKey);
         OpenAiLlmClient llmClient = new OpenAiLlmClient(properties,
             new LlmResponseParser(new ObjectMapper()), new LlmRetryExecutor(properties), metrics,
-            OpenAiLlmClient.buildChatModel(properties.openai().baseUrl(), openAiKey,
+            OpenAiChatTransport.create(properties.openai().baseUrl(), openAiKey,
                 properties.timeoutMs()));
         return new CuratorAgent(llmClient, new PromptLoader(), metrics, Runnable::run);
     }
