@@ -150,7 +150,11 @@ public class KakaoLocalClient {
             return Mono.just(new PlaceLookup.NoResult());
         }
 
-        return searchPlaceMono(keyword, 5) //최대 5개의 후보 장소 가져오기
+        // defer 로 감싸는 이유: WebClient 는 .uri(...) 에서 URI 를 바로 조립한다. 장소명에 {branch} 같은
+        // 중괄호가 있으면 템플릿 변수로 읽혀 그 자리에서 IllegalArgumentException 이 던져지는데, 감싸지
+        // 않으면 아래 onErrorResume 을 거치지 않고 호출자(그라운딩 스트림)까지 새어 나간다. 동기 시절에는
+        // catch(RuntimeException)이 같은 입력을 MALFORMED 로 받아 그 후보만 탈락시켰다.
+        return Mono.defer(() -> searchPlaceMono(keyword, 5)) //최대 5개의 후보 장소 가져오기
             .map(response -> pickFrom(response, pick))
             // 200인데 본문이 비어 온 경우. MALFORMED로 볼 여지도 있으나 무결과로 둔다 —
             // "물어봤는데 아무것도 없었다"에 가깝지 "물어보지 못했다"가 아니기 때문이다.

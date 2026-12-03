@@ -89,7 +89,8 @@ public class TourApiClient {
     public Mono<TourApiResult> searchMono(double latitude, double longitude, int contentTypeId,
         int numOfRows) {
         int rows = Math.min(Math.max(numOfRows, 1), MAX_ROWS);
-        return tourApiWebClient.get()
+        // defer: URI 조립 중의 동기 예외도 아래 onErrorResume 의 분류를 타게 한다(KakaoLocalClient.lookup 참고).
+        return Mono.defer(() -> tourApiWebClient.get()
             .uri(uriBuilder -> uriBuilder
                 .path(LOCATION_BASED_PATH)
                 // 인코딩 모드가 NONE 이라 여기 넣는 값은 그대로 URI 가 된다.
@@ -107,7 +108,7 @@ public class TourApiClient {
                 .queryParam("pageNo", 1)
                 .build())
             .retrieve()
-            .bodyToMono(TourApiResponse.class)
+            .bodyToMono(TourApiResponse.class))
             .map(response -> toResult(response, latitude, longitude, contentTypeId))
             // 본문이 비면 동기 시절 block() 이 null 을 돌려주던 경우와 같게 0건으로 처리한다.
             .switchIfEmpty(Mono.fromSupplier(
