@@ -9,10 +9,15 @@ import backend.yourtrip.global.ai.config.AiLlmProperties;
 import backend.yourtrip.global.ai.exception.LlmResponseException;
 import backend.yourtrip.global.ai.exception.LlmTransportException;
 import backend.yourtrip.global.ai.exception.LlmTruncatedResponseException;
-import java.io.IOException;
-import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport.ChatCompletion;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport.ChatRequest;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport.Choice;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport.Message;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport.ResponseFormat;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport.Usage;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -22,33 +27,12 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.ai.chat.messages.UserMessage;
-import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.chat.model.Generation;
-import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.openai.OpenAiChatModel;
-import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
-import org.springframework.ai.openai.api.ResponseFormat;
-import org.springframework.ai.openai.api.ResponseFormat.JsonSchema;
-import org.springframework.ai.retry.TransientAiException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
-import org.springframework.boot.http.client.ClientHttpRequestFactorySettings;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.client.ClientHttpRequestFactory;
-import org.springframework.http.client.ClientHttpResponse;
-import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StreamUtils;
-import org.springframework.web.client.ResponseErrorHandler;
-import org.springframework.web.client.RestClient;
 
 /**
- * {@link LlmClient}의 OpenAI 어댑터 — <b>Spring AI가 등장하는 유일한 프로덕션 파일이다.</b>
+ * {@link LlmClient}의 OpenAI 어댑터 — <b>OpenAI 전선 형식(요청·응답 DTO)을 아는 유일한 프로덕션 파일이다.</b>
  *
  * <p>이 경계를 지키는 것이 설계의 핵심이다. 에이전트(6·9단계)와 파이프라인(7단계)은
  * {@code LlmClient}·{@code LlmCall}만 알고, 여기서 벤더가 바뀌어도 그 위쪽 코드는 한 줄도
@@ -56,11 +40,13 @@ import org.springframework.web.client.RestClient;
  *
  * <p>설계 근거: {@code docs/tasks/ai-course-create/design/LLM-연동.md} "벤더 중립 LLM 추상화"
  *
- * <h2>Spring AI를 auto-config로 쓰지 않는 이유</h2>
- * {@code spring.ai.model.chat: openai}로 켜면 세 가지가 걸린다 — ① {@code api-key}가 기동 필수가
- * 되어 키 없는 환경에서 부팅이 깨지고 ② agent마다 model·temperature·스키마가 달라
- * {@code defaultOptions} 하나로 표현되지 않으며 ③ {@code baseUrl}을 갈아끼울 수 없어 WireMock으로
- * 어댑터를 검증할 수 없다. 그래서 조립을 여기서 직접 한다.
+ * <h2>전송 계층: Spring AI가 아니라 WebClient 직접 호출</h2>
+ * HTTP 호출은 {@link OpenAiChatTransport}가 맡는다. 종전에는 Spring AI({@code OpenAiChatModel})를
+ * 어댑터 안에서만 쓰는 전송 계층으로 두었으나, 걷어냈다. 이 어댑터가 쓰는 필드는 몇 개뿐인데 라이브러리가
+ * 기본값(온도 0.7 등)을 병합하고 재시도·오류 분류를 자체로 들고 있어, 이를 전부 무력화하는 설정이
+ * 오히려 코드의 큰 부분이었다. 또 Spring AI의 논블로킹 경로는 스트리밍뿐이라 요청 하나에 응답 하나인
+ * 우리 호출에는 맞지 않는다. {@code baseUrl}을 갈아끼울 수 있어 WireMock으로 어댑터를 검증하는
+ * 성질은 그대로다.
  *
  * <h2>재시도 2계층</h2>
  * <pre>
@@ -97,13 +83,16 @@ public class OpenAiLlmClient implements LlmClient {
         [재시도] 직전 응답이 유효한 JSON이 아니었거나 스키마를 위반했다.
         지정된 스키마에 정확히 맞는 JSON만 출력하라. 설명 문장이나 코드블록 표시를 덧붙이지 마라.""";
 
+    /** 응답 스키마 문자열을 트리로 올리는 데만 쓴다. 요청 직렬화는 WebClient 의 코덱이 한다. */
+    private static final ObjectMapper SCHEMA_MAPPER = new ObjectMapper();
+
     /** 보정 재시도에서 쓰는 온도. 일관성을 최대로 올려 형식 오류를 반복하지 않게 한다. */
     private static final double CORRECTION_TEMPERATURE = 0.0;
 
     private final AiLlmProperties properties;
     private final LlmResponseParser responseParser;
     private final LlmRetryExecutor retryExecutor;
-    private final OpenAiChatModel chatModel;
+    private final OpenAiChatTransport transport;
     private final AiCourseMetrics metrics;
     private final Semaphore concurrencyGate;
 
@@ -115,24 +104,24 @@ public class OpenAiLlmClient implements LlmClient {
     public OpenAiLlmClient(AiLlmProperties properties, LlmResponseParser responseParser,
         LlmRetryExecutor retryExecutor, AiCourseMetrics metrics) {
         this(properties, responseParser, retryExecutor, metrics,
-            buildChatModel(properties.openai().baseUrl(), properties.openai().apiKey(),
+            OpenAiChatTransport.create(properties.openai().baseUrl(), properties.openai().apiKey(),
                 properties.timeoutMs()));
     }
 
     /**
-     * 테스트·벤치마크 하네스가 조립한 {@code OpenAiChatModel}을 직접 넣기 위한 생성자.
+     * 테스트·벤치마크 하네스가 조립한 {@link OpenAiChatTransport}를 직접 넣기 위한 생성자.
      *
      * <p>하네스({@code AiHallucinationBaselineTest})는 Spring 컨텍스트를 띄우지 않는다 —
      * 컨텍스트를 띄우면 DB/Redis가 필요해져 측정의 초점이 흐려지기 때문이다.
      * {@code KakaoConfig.buildKakaoWebClient}가 같은 이유로 만든 선례를 따른다.
      */
     public OpenAiLlmClient(AiLlmProperties properties, LlmResponseParser responseParser,
-        LlmRetryExecutor retryExecutor, AiCourseMetrics metrics, OpenAiChatModel chatModel) {
+        LlmRetryExecutor retryExecutor, AiCourseMetrics metrics, OpenAiChatTransport transport) {
         this.properties = properties;
         this.responseParser = responseParser;
         this.retryExecutor = retryExecutor;
         this.metrics = metrics;
-        this.chatModel = chatModel;
+        this.transport = transport;
         this.concurrencyGate = new Semaphore(properties.maxConcurrentCalls());
         // 게이트를 만든 자리에서 계측을 붙인다 — agent 목록과 슬롯 수를 아는 곳이 여기뿐이다.
         metrics.registerLlmPermitSeries(properties.agents().keySet());
@@ -149,53 +138,6 @@ public class OpenAiLlmClient implements LlmClient {
                 .map(entry -> "%s=%s(t=%s)".formatted(
                     entry.getKey(), entry.getValue().model(), entry.getValue().temperature()))
                 .toList());
-    }
-
-    /**
-     * 프로덕션과 동일한 설정으로 {@code OpenAiChatModel}을 조립한다.
-     *
-     * <p><b>{@code retryTemplate}을 1회로 고정하는 것이 중요하다.</b> Spring AI는 기본으로
-     * 자체 RetryTemplate(다중 시도 + 자체 백오프)을 붙이는데, 그대로 두면 우리
-     * {@link LlmRetryExecutor}와 곱해져 실제 시도 횟수가 설정값과 전혀 달라진다
-     * ({@code llm.retry.attempts: 3}이 사실상 수십 회가 된다). 재시도 정책은 한 곳에만 있어야 한다.
-     */
-    public static OpenAiChatModel buildChatModel(String baseUrl, String apiKey, int timeoutMs) {
-        Duration timeout = Duration.ofMillis(timeoutMs);
-
-        // detect()가 아니라 reactor()로 못박는다.
-        //
-        // detect()는 클래스패스를 보고 HTTP 스택을 고르는데, 이 레포에는 Apache HttpClient 5가
-        // 다른 의존성에 딸려 (선언되지 않은 채) 올라와 있어 그쪽이 선택된다. 문제는 Apache의 기본
-        // 재시도 전략(DefaultHttpRequestRetryStrategy)이 429·503을 자체적으로 한 번 더 시도한다는
-        // 것이다 — WireMock 테스트에서 llm.retry.attempts: 3 이 실제 HTTP 요청 6건으로 관측됐다.
-        // 재시도가 여러 계층에 흩어지면 설정값이 실제 시도 횟수를 설명하지 못하고, rate limit
-        // 상황에서는 그 곱셈이 문제를 키운다.
-        //
-        // reactor-netty를 고르는 이유는 두 가지다. ① 상태 코드 기반 자동 재시도가 없어 재시도
-        // 정책이 llm.retry 한 곳에만 존재한다 ② 이 레포의 다른 외부 호출(KakaoConfig)이 이미
-        // reactor-netty라 HTTP 스택이 하나로 모인다. Apache는 선언조차 되지 않은 전이 의존성이라
-        // 거기 기대는 것 자체가 취약하다.
-        ClientHttpRequestFactory requestFactory = ClientHttpRequestFactoryBuilder.reactor()
-            .build(ClientHttpRequestFactorySettings.defaults()
-                .withConnectTimeout(timeout)
-                .withReadTimeout(timeout));
-
-        OpenAiApi api = OpenAiApi.builder()
-            .baseUrl(baseUrl)
-            .apiKey(apiKey == null ? "" : apiKey)
-            .restClientBuilder(RestClient.builder().requestFactory(requestFactory))
-            .responseErrorHandler(new OpenAiErrorHandler())
-            .build();
-
-        return OpenAiChatModel.builder()
-            .openAiApi(api)
-            // 빈 defaultOptions 로 덮는다. Spring AI의 Builder는 defaultOptions 를
-            // temperature 0.7 로 초기화해두는데, 호출마다 옵션을 만들어 넘겨도 우리가 지정하지
-            // 않은 필드는 이 기본값이 병합돼 실려 나간다 — gpt-5 계열은 커스텀 온도를 400으로
-            // 거부하므로, "안 보내는 것"이 실제로 안 보내지려면 기본값 자체를 비워야 한다.
-            .defaultOptions(OpenAiChatOptions.builder().build())
-            .retryTemplate(RetryTemplate.builder().maxAttempts(1).build())
-            .build();
     }
 
     @Override
@@ -314,14 +256,14 @@ public class OpenAiLlmClient implements LlmClient {
     }
 
     private <T> T callOnce(LlmCall<T> call, boolean correcting) {
-        Prompt prompt = buildPrompt(call, correcting);
-        ChatResponse response = callTransport(call.agentName(), prompt);
+        ChatRequest request = buildRequest(call, correcting);
+        ChatCompletion response = callTransport(call.agentName(), request);
         // 판정보다 먼저 센다 — 절단·선택지 없음·스키마 위반으로 끝나는 응답도 토큰은 이미 썼다.
         recordTokenUsage(call.agentName(), response);
 
-        Generation generation = requireGeneration(call, response);
-        String finishReason = generation.getMetadata().getFinishReason();
-        String text = generation.getOutput().getText();
+        Choice choice = requireChoice(call, response);
+        String finishReason = choice.finishReason();
+        String text = choice.message().content();
 
         // 파싱보다 먼저 확인한다. 잘린 JSON을 파싱하면 원인이 "스키마 위반"으로 오분류되고,
         // 그게 정확히 Gemini baseline에서 파싱 실패율의 원인을 몇 달 놓친 경위다.
@@ -335,66 +277,58 @@ public class OpenAiLlmClient implements LlmClient {
     /**
      * 응답의 {@code usage}를 지표로 남긴다 (이슈 #174).
      *
-     * <p><b>벤더 중립 {@code Usage}가 아니라 벤더 원본({@link OpenAiApi.Usage})만 읽는다.</b>
-     * Spring AI는 응답에 {@code usage}가 없어도 0으로 채운 객체를 넘겨 주는데, 그걸 그대로 쓰면
-     * "모른다"가 "0 토큰"으로 기록돼 호출당 평균이 내려간다 — 테스트가 이 경우를 실제로 잡았다.
-     * 원본이 있을 때만 응답에 usage가 실려 왔다는 뜻이므로 그것을 판정 기준으로 삼는다.
-     * 추론·캐시 토큰도 원본에만 있다. 벤더 타입을 여기서 읽는 것은 이 파일이 Spring AI가 등장하는
-     * 유일한 곳이라는 경계 안이다.
+     * <p><b>응답에 {@code usage}가 실려 왔을 때만 센다.</b> 없는 것을 0으로 채워 기록하면 "모른다"가
+     * "0 토큰"이 되어 호출당 평균이 내려간다. 추론·캐시 토큰은 세부 블록이 있을 때만 값이 있고, 없으면
+     * {@code null}로 넘겨 그 계열은 건너뛴다.
      */
-    private void recordTokenUsage(String agentName, ChatResponse response) {
-        if (response == null || response.getMetadata() == null
-            || response.getMetadata().getUsage() == null
-            || !(response.getMetadata().getUsage().getNativeUsage()
-                instanceof OpenAiApi.Usage usage)) {
+    private void recordTokenUsage(String agentName, ChatCompletion response) {
+        if (response == null || response.usage() == null) {
             return;
         }
-        Integer reasoning = usage.completionTokenDetails() == null
-            ? null : usage.completionTokenDetails().reasoningTokens();
+        Usage usage = response.usage();
+        Integer reasoning = usage.completionTokensDetails() == null
+            ? null : usage.completionTokensDetails().reasoningTokens();
         Integer cached = usage.promptTokensDetails() == null
             ? null : usage.promptTokensDetails().cachedTokens();
         metrics.llmTokens(agentName, usage.promptTokens(), usage.completionTokens(),
             reasoning, cached);
     }
 
-    private <T> Prompt buildPrompt(LlmCall<T> call, boolean correcting) {
-        List<Message> messages = new ArrayList<>();
-        if (call.systemInstruction() != null && !call.systemInstruction().isBlank()) {
-            messages.add(new SystemMessage(call.systemInstruction()));
-        }
-        messages.add(new UserMessage(
-            correcting ? call.userPrompt() + CORRECTION_INSTRUCTION : call.userPrompt()));
-
-        return new Prompt(messages, buildOptions(call, correcting));
-    }
-
     /**
-     * agent별 설정을 <b>호출마다</b> 옵션으로 만든다. {@code defaultOptions}에 한 번 박아둘 수 없는
-     * 이유는 model·temperature·응답 스키마가 에이전트마다 다르기 때문이다.
+     * agent별 설정을 <b>호출마다</b> 요청으로 조립한다. 설정을 한 번만 박아둘 수 없는 이유는
+     * model·temperature·응답 스키마가 에이전트마다 다르기 때문이다.
      */
-    private <T> OpenAiChatOptions buildOptions(LlmCall<T> call, boolean correcting) {
+    private <T> ChatRequest buildRequest(LlmCall<T> call, boolean correcting) {
         AiLlmProperties.Agent agent = properties.agent(call.agentName());
 
-        OpenAiChatOptions.Builder options = OpenAiChatOptions.builder()
-            .model(agent.model())
-            // max_tokens 가 아니라 max_completion_tokens 다 — 추론 계열 모델은 추론 토큰이
-            // 출력에 포함되므로 이쪽이 실제 상한을 가리킨다.
-            .maxCompletionTokens(agent.maxOutputTokens())
-            .responseFormat(buildResponseFormat(call));
+        List<Message> messages = new ArrayList<>();
+        if (call.systemInstruction() != null && !call.systemInstruction().isBlank()) {
+            messages.add(new Message("system", call.systemInstruction()));
+        }
+        messages.add(new Message("user",
+            correcting ? call.userPrompt() + CORRECTION_INSTRUCTION : call.userPrompt()));
 
         // 온도를 지원하지 않는 모델이 있다 — gpt-5 계열은 커스텀 값을 400으로 거부한다.
-        // 설정이 비어 있으면 필드를 아예 싣지 않는다. 보정 재시도에서도 마찬가지다:
-        // "일관성을 위해 0으로 내린다"는 것도 값을 보내는 행위라 똑같이 거부된다.
-        if (agent.temperature() != null) {
-            options.temperature(correcting ? CORRECTION_TEMPERATURE : agent.temperature());
-        }
-        // 추론 강도. LLM 포트 설계가 Gemini 전용 thinking-budget 을 제거하며 "대응 설정이 있다면
-        // 어댑터에서 다룬다"고 열어둔 자리다. 낮추지 않으면 max-output-tokens 를 추론이 다 먹고
-        // 본문이 0바이트로 오는 일이 실제로 발생한다.
-        if (agent.reasoningEffort() != null && !agent.reasoningEffort().isBlank()) {
-            options.reasoningEffort(agent.reasoningEffort());
-        }
-        return options.build();
+        // 설정이 비어 있으면 필드를 아예 싣지 않는다(null 은 직렬화에서 빠진다). 보정 재시도에서도
+        // 마찬가지다: "일관성을 위해 0으로 내린다"는 것도 값을 보내는 행위라 똑같이 거부된다.
+        Double temperature = agent.temperature() == null
+            ? null : correcting ? CORRECTION_TEMPERATURE : agent.temperature();
+
+        // 추론 강도. 낮추지 않으면 max-output-tokens 를 추론이 다 먹고 본문이 0바이트로 오는 일이
+        // 실제로 발생한다.
+        String reasoningEffort = agent.reasoningEffort() == null || agent.reasoningEffort().isBlank()
+            ? null : agent.reasoningEffort();
+
+        return new ChatRequest(
+            agent.model(),
+            messages,
+            // max_tokens 가 아니라 max_completion_tokens 다 — 추론 계열 모델은 추론 토큰이
+            // 출력에 포함되므로 이쪽이 실제 상한을 가리킨다.
+            agent.maxOutputTokens(),
+            temperature,
+            reasoningEffort,
+            buildResponseFormat(call),
+            false);
     }
 
     /**
@@ -406,28 +340,33 @@ public class OpenAiLlmClient implements LlmClient {
      */
     private <T> ResponseFormat buildResponseFormat(LlmCall<T> call) {
         if (!call.hasJsonSchema()) {
-            return ResponseFormat.builder().type(ResponseFormat.Type.JSON_OBJECT).build();
+            return ResponseFormat.jsonObject();
         }
-        return ResponseFormat.builder()
-            .type(ResponseFormat.Type.JSON_SCHEMA)
-            .jsonSchema(JsonSchema.builder()
-                .name(SCHEMA_NAME_PREFIX + call.agentName().replace('-', '_'))
-                .schema(call.responseJsonSchema())
-                .strict(true)
-                .build())
-            .build();
+        return ResponseFormat.jsonSchema(
+            SCHEMA_NAME_PREFIX + call.agentName().replace('-', '_'),
+            parseSchema(call));
+    }
+
+    /** 스키마 문자열을 JSON 트리로 올린다 — 문자열 그대로 실으면 따옴표로 감싸여 객체가 아니게 된다. */
+    private <T> JsonNode parseSchema(LlmCall<T> call) {
+        try {
+            return SCHEMA_MAPPER.readTree(call.responseJsonSchema());
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException(
+                "응답 스키마가 유효한 JSON이 아니다: agent=" + call.agentName(), e);
+        }
     }
 
     /**
      * 전송 계층 호출 — 재시도를 걸고, <b>어떤 실패가 나오든 우리 예외 타입으로 번역해서</b> 내보낸다.
      *
      * <p>번역을 여기서 마무리하는 이유는 포트의 계약 때문이다. 여기서 벤더 예외가 하나라도 새면
-     * 위쪽 파이프라인이 그걸 잡으려고 Spring AI 타입을 import하게 되고, 그 순간 포트가
+     * 위쪽 파이프라인이 그걸 잡으려고 어댑터 타입을 import하게 되고, 그 순간 포트가
      * 무의미해진다.
      */
-    private ChatResponse callTransport(String agentName, Prompt prompt) {
+    private ChatCompletion callTransport(String agentName, ChatRequest request) {
         try {
-            return retryExecutor.execute(agentName, () -> chatModel.call(prompt),
+            return retryExecutor.execute(agentName, () -> transport.complete(request),
                 OpenAiLlmClient::isRetriable);
         } catch (LlmTransportException e) {
             throw e;
@@ -440,21 +379,19 @@ public class OpenAiLlmClient implements LlmClient {
     /**
      * 재시도 대상 판정 — <b>벤더 오류 모양을 아는 유일한 지점</b>이라 어댑터에 있다.
      *
-     * <p><b>Spring AI의 기본 분류를 쓰지 않는다.</b> {@code RetryUtils.DEFAULT_RESPONSE_ERROR_HANDLER}는
-     * 4xx 전체를 {@link org.springframework.ai.retry.NonTransientAiException}(재시도 무의미)으로,
-     * 5xx만 {@link TransientAiException}으로 나눈다. 그런데 <b>429가 4xx라 rate limit이
-     * "다시 시도해도 소용없음"으로 분류된다</b> — 실제로는 정확히 그 반대다. 이 저장소의 WireMock
-     * 테스트가 {@code NonTransientAiException: 429 -} 를 관측해 확인했다.
+     * <p><b>HTTP 상태 코드로 분류한다.</b> {@link OpenAiHttpException}이 상태를 필드로 들고 있어
+     * 429(rate limit)·408·5xx만 재시도 대상으로 판정한다. 종전 Spring AI의 기본 분류는 4xx 전체를
+     * "재시도 무의미"로 묶어 <b>429를 정확히 반대로 분류</b>했고(WireMock 테스트가
+     * {@code NonTransientAiException: 429 -}를 관측), 메시지 문자열에서 "429"를 찾는 방식은 벤더가
+     * 문구를 바꾸면 조용히 깨지므로 택하지 않았다.
      *
-     * <p>그래서 {@link OpenAiErrorHandler}로 분류를 직접 소유한다. 메시지 문자열에서 "429"를 찾는
-     * 방식(기존 벤치마크 하네스가 쓰던 방법)은 벤더가 문구를 바꾸면 조용히 깨지므로 택하지 않았다.
-     *
-     * <p><b>인터럽트는 어떤 모양으로 와도 재시도하지 않는다</b>(이슈 #176). reactor-netty 는 대기 중
-     * 인터럽트된 요청을 {@code IOException ← InterruptedException}으로 번역하는데, 아래 체인 순회는
-     * {@code IOException}을 먼저 만나 재시도 대상으로 판정한다. 그러면 남은 시도가 살아 있는 인터럽트
-     * 표시 때문에 서버에 닿지도 못하고 즉시 실패하며 루프를 끝까지 돌아, <b>취소가 "전송 재시도 N회
-     * 소진"으로 보고된다</b>(학습 테스트 {@code LlmCallCancellationLearningTest} Q2-1). 그래서 체인
-     * 순회보다 먼저 거른다.
+     * <p><b>인터럽트는 어떤 모양으로 와도 재시도하지 않는다</b>(이슈 #176). 인터럽트된 호출은 번역 형태가
+     * 전송 스택에 따라 달랐다 — 종전(RestClient)에는 {@code IOException ← InterruptedException}이었고,
+     * 지금(WebClient {@code block()})은 {@code ReactiveException ← InterruptedException}이다. 앞의 모양은
+     * 아래 체인 순회가 {@code IOException}을 먼저 만나 재시도 대상으로 판정하게 만들어, 남은 시도가
+     * 서버에 닿지도 못하고 즉시 실패하며 루프를 끝까지 돌고 <b>취소가 "전송 재시도 N회 소진"으로
+     * 보고</b>됐다(학습 테스트 {@code LlmCallCancellationLearningTest} Q2-1). 번역 형태가 바뀌어도
+     * 이 판정이 형태에 의존하지 않도록 체인 순회보다 먼저 거른다.
      */
     private static boolean isRetriable(RuntimeException e) {
         if (Thread.currentThread().isInterrupted() || hasCause(e, InterruptedException.class)) {
@@ -466,11 +403,11 @@ public class OpenAiLlmClient implements LlmClient {
                 return http.isRetriable();
             }
             // 연결 실패·읽기 타임아웃은 상대 상태와 무관하게 다시 시도할 가치가 있다.
-            if (current instanceof java.io.IOException) {
-                return true;
-            }
-            // 우리가 핸들러를 못 끼운 경로로 5xx가 올라온 경우의 안전망.
-            if (current instanceof TransientAiException) {
+            // reactor-netty 의 응답 타임아웃(ReadTimeoutException)은 IOException 이 아니라 Netty 의
+            // TimeoutException 이고, WebClient 는 전송 중 I/O 오류를 WebClientRequestException 으로 감싼다.
+            if (current instanceof java.io.IOException
+                || current instanceof io.netty.handler.timeout.TimeoutException
+                || current instanceof org.springframework.web.reactive.function.client.WebClientRequestException) {
                 return true;
             }
         }
@@ -485,53 +422,6 @@ public class OpenAiLlmClient implements LlmClient {
             }
         }
         return false;
-    }
-
-    /**
-     * HTTP 오류 응답을 상태 코드가 살아 있는 예외로 바꾼다.
-     *
-     * <p>Spring AI 기본 핸들러는 상태 코드를 메시지 문자열에만 남기고 타입에서는 지워버린다
-     * ({@code "429 - ..."}). 그러면 재시도 판정이 문자열 파싱이 될 수밖에 없다.
-     */
-    static final class OpenAiErrorHandler implements ResponseErrorHandler {
-
-        @Override
-        public boolean hasError(ClientHttpResponse response) throws IOException {
-            return response.getStatusCode().isError();
-        }
-
-        /**
-         * 인자 없는 {@code handleError(ClientHttpResponse)} 오버로드는 제거 예정이라 쓰지 않는다.
-         * 대신 URI·메서드를 받는 쪽을 구현해, 실패했을 때 어느 엔드포인트였는지도 함께 남긴다.
-         */
-        @Override
-        public void handleError(URI url, HttpMethod method, ClientHttpResponse response)
-            throws IOException {
-            int status = response.getStatusCode().value();
-            String body = StreamUtils.copyToString(response.getBody(), StandardCharsets.UTF_8);
-            throw new OpenAiHttpException(status, "%s %s -> %s".formatted(method, url, body));
-        }
-    }
-
-    /** 상태 코드를 보존하는 전송 오류. 패키지 안에서만 쓰인다. */
-    static final class OpenAiHttpException extends RuntimeException {
-
-        private final int status;
-
-        OpenAiHttpException(int status, String body) {
-            super("OpenAI가 %d를 반환했다: %s".formatted(status, body));
-            this.status = status;
-        }
-
-        /**
-         * 429(rate limit) · 408(요청 타임아웃) · 5xx만 재시도한다.
-         *
-         * <p>400(스키마 오류)·401(키 오류)·404는 같은 요청을 다시 보내도 같은 답이 온다 —
-         * 백오프를 태우면 오류를 늦게 볼 뿐이다.
-         */
-        boolean isRetriable() {
-            return status == 429 || status == 408 || status >= 500;
-        }
     }
 
     /**
@@ -564,12 +454,13 @@ public class OpenAiLlmClient implements LlmClient {
         }
     }
 
-    private <T> Generation requireGeneration(LlmCall<T> call, ChatResponse response) {
-        Generation generation = response == null ? null : response.getResult();
-        if (generation == null || generation.getOutput() == null) {
+    private <T> Choice requireChoice(LlmCall<T> call, ChatCompletion response) {
+        Choice choice = response == null || response.choices() == null || response.choices().isEmpty()
+            ? null : response.choices().get(0);
+        if (choice == null || choice.message() == null) {
             throw truncated(call.agentName(), AiCourseMetrics.TRUNCATION_NO_CHOICE, "");
         }
-        return generation;
+        return choice;
     }
 
     /**

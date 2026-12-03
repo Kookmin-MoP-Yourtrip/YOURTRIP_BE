@@ -201,7 +201,7 @@ class OpenAiWireFormatTest {
             new LlmResponseParser(new ObjectMapper()),
             new LlmRetryExecutor(properties),
             new AiCourseMetrics(new SimpleMeterRegistry()),
-            OpenAiLlmClient.buildChatModel(wireMock.baseUrl(), API_KEY, properties.timeoutMs()));
+            OpenAiChatTransport.create(wireMock.baseUrl(), API_KEY, properties.timeoutMs()));
     }
 
     private static AiLlmProperties properties(Agent agent) {

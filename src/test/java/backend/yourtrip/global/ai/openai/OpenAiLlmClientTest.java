@@ -37,11 +37,11 @@ import org.junit.jupiter.api.Test;
  *
  * <p>실제 OpenAI를 부르지 않는다 — WireMock을 {@code baseUrl}로 꽂아 <b>요청 본문이 무엇으로
  * 나가는지</b>와 <b>실패 상황에서 어떤 예외로 번역되는지</b>를 본다. 이게 가능한 것 자체가
- * "어댑터가 {@code OpenAiChatModel}을 직접 조립한다"는 결정의 대가로 얻은 것이다
+ * "어댑터가 전송({@code OpenAiChatTransport})을 직접 조립한다"는 결정의 대가로 얻은 것이다
  * (auto-config를 썼다면 baseUrl을 갈아끼울 수 없다).
  *
  * <p>WireMock 라이프사이클은 {@code KakaoLocalClientTest}·
- * {@code SpringAiStructuredOutputVerificationTest}와 같은 형태를 따른다.
+ * {@code OpenAiStructuredOutputVerificationTest}와 같은 형태를 따른다.
  */
 @DisplayName("OpenAiLlmClient 어댑터 (ROADMAP 2-2)")
 class OpenAiLlmClientTest {
@@ -161,8 +161,8 @@ class OpenAiLlmClientTest {
 
             assertThatThrownBy(() -> client().generate(call(SCHEMA)))
                 .isInstanceOf(LlmTruncatedResponseException.class)
-                // Spring AI는 finish_reason 을 대문자로 정규화해서 준다("length" -> "LENGTH").
-                // 어댑터가 대소문자를 무시하고 비교해야 하는 이유가 이것이다.
+                // 종전 Spring AI 는 finish_reason 을 대문자로 정규화해서 줬다("length" -> "LENGTH").
+                // 지금은 원문 그대로 오지만, 어댑터는 대소문자를 무시하고 비교한다.
                 .satisfies(thrown -> assertThat(
                     ((LlmTruncatedResponseException) thrown).getFinishReason())
                     .isEqualToIgnoringCase("length"));
@@ -188,7 +188,7 @@ class OpenAiLlmClientTest {
         }
 
         @Test
-        @DisplayName("429 가 계속되면 시도 횟수가 설정값과 정확히 같다 — Spring AI 자체 재시도와 겹치지 않는다")
+        @DisplayName("429 가 계속되면 시도 횟수가 설정값과 정확히 같다 — HTTP 클라이언트 자체 재시도와 겹치지 않는다")
         void doesNotDoubleRetry() {
             wireMock.stubFor(post(urlPathEqualTo(COMPLETIONS_PATH))
                 .willReturn(aResponse().withStatus(429)));
@@ -198,7 +198,7 @@ class OpenAiLlmClientTest {
                 .satisfies(thrown ->
                     assertThat(((LlmTransportException) thrown).getAttempts()).isEqualTo(3));
 
-            // Spring AI 기본 RetryTemplate 을 1회로 고정하지 않았다면 여기가 수십 회가 된다.
+            // HTTP 클라이언트가 상태 코드로 자체 재시도를 하면(Apache 기본 전략이 그렇다) 여기가 6회가 된다.
             assertThat(requestCount()).isEqualTo(3);
         }
 
@@ -211,7 +211,7 @@ class OpenAiLlmClientTest {
                     .withBody("{\"error\":{\"message\":\"invalid schema\"}}")));
 
             assertThatThrownBy(() -> client().generate(call(SCHEMA)))
-                // 벤더 예외가 하나라도 새면 위쪽 파이프라인이 그걸 잡으려고 Spring AI를
+                // 벤더 예외가 하나라도 새면 위쪽 파이프라인이 그걸 잡으려고 어댑터 타입을
                 // import하게 되고, 그 순간 포트가 무의미해진다.
                 .isInstanceOf(LlmTransportException.class)
                 .hasMessageContaining("invalid schema");
@@ -233,7 +233,7 @@ class OpenAiLlmClientTest {
                 new LlmResponseParser(new ObjectMapper()),
                 new LlmRetryExecutor(properties, millis -> { }),
                 new AiCourseMetrics(meterRegistry),
-                OpenAiLlmClient.buildChatModel(wireMock.baseUrl(), "test-api-key", 10_000));
+                OpenAiChatTransport.create(wireMock.baseUrl(), "test-api-key", 10_000));
 
             java.util.concurrent.atomic.AtomicReference<Throwable> thrown =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -659,7 +659,7 @@ class OpenAiLlmClientTest {
             new LlmResponseParser(new ObjectMapper()),
             new LlmRetryExecutor(properties),
             new AiCourseMetrics(meterRegistry),
-            OpenAiLlmClient.buildChatModel(wireMock.baseUrl(), "test-api-key", properties.timeoutMs()));
+            OpenAiChatTransport.create(wireMock.baseUrl(), "test-api-key", properties.timeoutMs()));
     }
 
     /** 마지막으로 조립한 클라이언트의 레지스트리. 5-11 의 타이머를 확인하는 데 쓴다. */

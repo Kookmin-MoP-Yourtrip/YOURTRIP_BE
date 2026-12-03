@@ -12,6 +12,7 @@ import backend.yourtrip.global.ai.candidate.TourApiSource;
 import backend.yourtrip.global.ai.config.AiCourseProperties;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
 import backend.yourtrip.global.ai.grounding.GroundingStage;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.pipeline.AiCoursePipeline;
 import backend.yourtrip.global.ai.prompt.PromptLoader;
@@ -101,7 +102,7 @@ final class PipelineBenchmarkWiring {
         AiLlmProperties properties = llmProperties(keys.openAi(), limits);
         OpenAiLlmClient llmClient = new OpenAiLlmClient(properties,
             new LlmResponseParser(new ObjectMapper()), new LlmRetryExecutor(properties), metrics,
-            OpenAiLlmClient.buildChatModel(properties.openai().baseUrl(), keys.openAi(),
+            OpenAiChatTransport.create(properties.openai().baseUrl(), keys.openAi(),
                 properties.timeoutMs()));
 
         PromptLoader promptLoader = new PromptLoader();
@@ -136,7 +137,7 @@ final class PipelineBenchmarkWiring {
         OpenAiLlmClient llmClient = new OpenAiLlmClient(properties,
             new LlmResponseParser(new ObjectMapper()), new LlmRetryExecutor(properties),
             new AiCourseMetrics(registry),
-            OpenAiLlmClient.buildChatModel(properties.openai().baseUrl(), openAiKey,
+            OpenAiChatTransport.create(properties.openai().baseUrl(), openAiKey,
                 properties.timeoutMs()));
         return new PlannerAgent(llmClient, new PromptLoader(), executor);
     }

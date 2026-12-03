@@ -9,6 +9,7 @@ import backend.yourtrip.global.ai.LlmResponseParser;
 import backend.yourtrip.global.ai.LlmRetryExecutor;
 import backend.yourtrip.global.ai.agent.PlannerAgent;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
+import backend.yourtrip.global.ai.openai.OpenAiChatTransport;
 import backend.yourtrip.global.ai.openai.OpenAiLlmClient;
 import backend.yourtrip.global.ai.pipeline.PlannerDayPlan;
 import backend.yourtrip.global.ai.pipeline.PlannerPlan;
@@ -544,7 +545,7 @@ class AreaQueryStrategyProbeTest {
         OpenAiLlmClient llmClient = new OpenAiLlmClient(properties,
             new LlmResponseParser(new ObjectMapper()), new LlmRetryExecutor(properties),
             new AiCourseMetrics(new SimpleMeterRegistry()),
-            OpenAiLlmClient.buildChatModel(properties.openai().baseUrl(), apiKey,
+            OpenAiChatTransport.create(properties.openai().baseUrl(), apiKey,
                 properties.timeoutMs()));
         return new PlannerAgent(llmClient, new PromptLoader(), Runnable::run);
     }
