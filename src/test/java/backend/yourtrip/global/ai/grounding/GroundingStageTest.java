@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import reactor.core.publisher.Mono;
 
 /**
  * {@link GroundingStage} 단위 테스트 (ROADMAP 5-2).
@@ -58,8 +59,7 @@ class GroundingStageTest {
     @BeforeEach
     void setUp() {
         meterRegistry = new SimpleMeterRegistry();
-        stage = new GroundingStage(kakaoLocalClient, new AiCourseMetrics(meterRegistry),
-            Runnable::run);
+        stage = new GroundingStage(kakaoLocalClient, new AiCourseMetrics(meterRegistry));
     }
 
     private double counted(String result, String source) {
@@ -149,15 +149,15 @@ class GroundingStageTest {
         @Test
         @DisplayName("listIndex 가 범위를 벗어나면 카카오 검증 경로로 간다 — 버리지 않는다")
         void outOfRangeIndexFallsBackToLookup() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("커피플레이스", "129.21", "35.83")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("커피플레이스", "129.21", "35.83"))));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(fromList(9, "커피플레이스"))),
                 poolWith(seededCafe("커피플레이스", "경북 경주시 포석로 1080")),
                 CourseDeadline.unbounded());
 
-            verify(kakaoLocalClient).lookupBestPlace(eq("커피플레이스"), eq("경주"));
+            verify(kakaoLocalClient).lookupBestPlaceMono(eq("커피플레이스"), eq("경주"));
             assertThat(days.get(0).slots().get(0).preferred().orElseThrow().source())
                 .isEqualTo(CandidateSourceType.SUGGESTED);
         }
@@ -165,8 +165,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("후보 풀이 비어도 SUGGESTED 만으로 성립한다 — 초안 구조로 degrade")
         void emptyPoolStillWorks() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("황남빵", "129.21", "35.83")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("황남빵", "129.21", "35.83"))));
 
             List<GroundedDay> days = stage.ground("경주", List.of(curated(suggested("황남빵"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -182,8 +182,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("검증에 성공하면 카카오 응답의 이름·좌표로 SUGGESTED 장소가 된다")
         void resolvesCoordinatesOnHit() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("황남빵", "129.21", "35.83")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("황남빵", "129.21", "35.83"))));
 
             GroundedPlace place = stage.ground("경주", List.of(curated(suggested("황남빵"))),
                     CandidatePool.empty(), CourseDeadline.unbounded())
@@ -198,8 +198,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("이름이 안 맞으면 탈락하고 차순위가 올라온다")
         void nameMismatchFallsThroughToNextChoice() {
-            when(kakaoLocalClient.lookupBestPlace(eq("있을리없는집"), anyString()))
-                .thenReturn(new PlaceLookup.NameMismatch("전혀다른가게"));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("있을리없는집"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NameMismatch("전혀다른가게")));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(suggested("있을리없는집"), fromList(0, "커피플레이스"))),
@@ -213,10 +213,10 @@ class GroundingStageTest {
         @Test
         @DisplayName("429 는 그 후보만 탈락시킨다 — 15건 중 하나가 죽었다고 코스를 죽이지 않는다")
         void quotaFailureDropsOnlyThatCandidate() {
-            when(kakaoLocalClient.lookupBestPlace(eq("황남빵"), anyString()))
-                .thenReturn(new PlaceLookup.Failed(ApiFailureCause.QUOTA_EXCEEDED, "429"));
-            when(kakaoLocalClient.lookupBestPlace(eq("십원빵"), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("십원빵", "129.21", "35.83")));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("황남빵"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Failed(ApiFailureCause.QUOTA_EXCEEDED, "429")));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("십원빵"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("십원빵", "129.21", "35.83"))));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(suggested("황남빵"), suggested("십원빵"))),
@@ -229,8 +229,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("좌표가 없는 응답은 탈락한다 — 0.0/0.0 으로 성공을 위장하지 않는다")
         void missingCoordinateDropsCandidate() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("황남빵", "", null)));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("황남빵", "", null))));
 
             List<GroundedDay> days = stage.ground("경주", List.of(curated(suggested("황남빵"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -241,8 +241,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("같은 이름을 여러 자리가 제안해도 카카오는 한 번만 부른다")
         void deduplicatesLookupsByName() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("황남빵", "129.21", "35.83")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("황남빵", "129.21", "35.83"))));
 
             stage.ground("경주", List.of(
                     new CuratedDay(1, List.of(
@@ -250,7 +250,7 @@ class GroundingStageTest {
                         new CuratedSlot(SlotType.MEAL, List.of(suggested("황남빵")))))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
 
-            verify(kakaoLocalClient, times(1)).lookupBestPlace(eq("황남빵"), anyString());
+            verify(kakaoLocalClient, times(1)).lookupBestPlaceMono(eq("황남빵"), anyString());
         }
 
         @Test
@@ -261,7 +261,29 @@ class GroundingStageTest {
                 poolWith(seededCafe("커피플레이스", "경북 경주시 포석로 1080")),
                 CourseDeadline.startingNow(java.time.Duration.ZERO));
 
-            verify(kakaoLocalClient, never()).lookupBestPlace(anyString(), anyString());
+            verify(kakaoLocalClient, never()).lookupBestPlaceMono(anyString(), anyString());
+            assertThat(days.get(0).slots().get(0).survivors())
+                .extracting(GroundedPlace::name).containsExactly("커피플레이스");
+        }
+
+        /**
+         * 마감에 끊긴 검색의 구독이 취소돼야 커넥션이 돌아간다. 예전에는 끊긴 검색이 풀 스레드에서
+         * 응답 제한(3초)까지 돌았다.
+         */
+        @Test
+        @DisplayName("예산 안에 끝나지 않은 검증은 취소되고 승계 후보만 남는다")
+        void cancelsLookupsAtDeadline() {
+            java.util.concurrent.atomic.AtomicInteger cancelled =
+                new java.util.concurrent.atomic.AtomicInteger();
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.<PlaceLookup>never().doOnCancel(cancelled::incrementAndGet));
+
+            List<GroundedDay> days = stage.ground("경주",
+                List.of(curated(fromList(0, "커피플레이스"), suggested("황남빵"))),
+                poolWith(seededCafe("커피플레이스", "경북 경주시 포석로 1080")),
+                CourseDeadline.startingNow(java.time.Duration.ofMillis(200)));
+
+            assertThat(cancelled).hasValue(1);
             assertThat(days.get(0).slots().get(0).survivors())
                 .extracting(GroundedPlace::name).containsExactly("커피플레이스");
         }
@@ -274,12 +296,12 @@ class GroundingStageTest {
         @Test
         @DisplayName("쓸 만한 동료 후보가 있으면 업종이 어긋난 쪽은 쓰지 않는다 — 무조건 완화가 아니다")
         void prefersMatchingCategoryWhenSlotSurvives() {
-            when(kakaoLocalClient.lookupBestPlace(eq("황남국밥"), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("황남국밥", "129.21", "35.83", "FD6")));
-            when(kakaoLocalClient.lookupBestPlace(eq("커피플레이스"), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("커피플레이스", "129.21", "35.83", "CE7")));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("황남국밥"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("황남국밥", "129.21", "35.83", "FD6"))));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("커피플레이스"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("커피플레이스", "129.21", "35.83", "CE7"))));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(suggested("황남국밥"), suggested("커피플레이스"))),
@@ -294,9 +316,9 @@ class GroundingStageTest {
         @Test
         @DisplayName("슬롯이 전멸하면 업종 불일치 후보를 구제한다 — 이름 게이트를 통과해 실존하는 장소다")
         void rescuesWhenSlotWouldBeEmpty() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("황남국밥", "129.21", "35.83", "FD6")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("황남국밥", "129.21", "35.83", "FD6"))));
 
             List<GroundedDay> days = stage.ground("경주", List.of(curated(suggested("황남국밥"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -313,9 +335,9 @@ class GroundingStageTest {
         @Test
         @DisplayName("앞 day 가 이미 쓴 장소는 구제하지 않는다 — 중복 제거가 구제보다 세다")
         void doesNotRescueDuplicateOfEarlierDay() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("황남국밥", "129.21", "35.83", "FD6")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("황남국밥", "129.21", "35.83", "FD6"))));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(1, SlotType.CAFE, suggested("황남국밥")),
@@ -330,8 +352,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("좌표가 없으면 구제 대상이 아니라 no_coordinate 로 간다")
         void classifiesAsNoCoordinateWhenBothBroken() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("황남국밥", "", null, "FD6")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("황남국밥", "", null, "FD6"))));
 
             List<GroundedDay> days = stage.ground("경주", List.of(curated(suggested("황남국밥"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -345,9 +367,9 @@ class GroundingStageTest {
         @Test
         @DisplayName("회귀 — 제주 흑돼지거리(AT4)가 MEAL 슬롯에서 살아남는다")
         void rescuesHeukdwaejiStreet() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("흑돼지거리", "126.52", "33.51", "AT4")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("흑돼지거리", "126.52", "33.51", "AT4"))));
 
             List<GroundedDay> days = stage.ground("제주",
                 List.of(curated(3, SlotType.MEAL, suggested("흑돼지거리"))),
@@ -361,9 +383,9 @@ class GroundingStageTest {
         @Test
         @DisplayName("허용 코드면 통과한다")
         void acceptsAllowedGroup() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("커피플레이스", "129.21", "35.83", "CE7")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("커피플레이스", "129.21", "35.83", "CE7"))));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(suggested("커피플레이스"))), CandidatePool.empty(),
@@ -375,8 +397,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("그룹 코드가 없는 응답은 통과시킨다 — 모르는 것을 불일치로 취급하지 않는다")
         void passesWhenGroupCodeMissing() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(document("이름없는가게", "129.21", "35.83", "")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(document("이름없는가게", "129.21", "35.83", ""))));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(suggested("이름없는가게"))), CandidatePool.empty(),
@@ -393,10 +415,10 @@ class GroundingStageTest {
         @Test
         @DisplayName("순수 환각과 인프라 실패를 갈라 센다 — 뭉치면 카카오 장애 때 환각률이 부푼다")
         void separatesNoResultFromFailed() {
-            when(kakaoLocalClient.lookupBestPlace(eq("없는집"), anyString()))
-                .thenReturn(new PlaceLookup.NoResult());
-            when(kakaoLocalClient.lookupBestPlace(eq("죽은집"), anyString()))
-                .thenReturn(new PlaceLookup.Failed(ApiFailureCause.TRANSPORT_ERROR, "connect"));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("없는집"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NoResult()));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("죽은집"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Failed(ApiFailureCause.TRANSPORT_ERROR, "connect")));
 
             stage.ground("경주", List.of(curated(suggested("없는집"), suggested("죽은집"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -408,8 +430,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("세탁 위험 구간을 따로 센다 — 이름 게이트가 몇 번 발동했는가")
         void countsNameMismatch() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.NameMismatch("전혀다른가게"));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NameMismatch("전혀다른가게")));
 
             stage.ground("경주", List.of(curated(suggested("있을리없는집"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -482,10 +504,10 @@ class GroundingStageTest {
         @Test
         @DisplayName("후보가 전부 검증에서 죽으면 grounding 이다 — 고칠 곳은 검증 로직이다")
         void classifiesAsGroundingWhenAllVerificationsFail() {
-            when(kakaoLocalClient.lookupBestPlace(eq("없는집"), anyString()))
-                .thenReturn(new PlaceLookup.NoResult());
-            when(kakaoLocalClient.lookupBestPlace(eq("있을리없는집"), anyString()))
-                .thenReturn(new PlaceLookup.NameMismatch("전혀다른가게"));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("없는집"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NoResult()));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("있을리없는집"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NameMismatch("전혀다른가게")));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(suggested("없는집"), suggested("있을리없는집"))),
@@ -526,8 +548,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("중복과 검증 실패가 섞이면 mixed 다 — 어느 쪽도 단독 원인이 아니다")
         void classifiesAsMixedWhenBothCausesAppear() {
-            when(kakaoLocalClient.lookupBestPlace(eq("있을리없는집"), anyString()))
-                .thenReturn(new PlaceLookup.NameMismatch("전혀다른가게"));
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("있을리없는집"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NameMismatch("전혀다른가게")));
             CandidatePool pool = new CandidatePool(List.of(
                 new CandidateSlot(1, SlotType.CAFE,
                     List.of(seededCafe("커피플레이스", "경북 경주시 포석로 1080"))),
@@ -562,9 +584,9 @@ class GroundingStageTest {
         @Test
         @DisplayName("구제가 중복으로 실패한 슬롯은 duplicate 다 — 업종은 #147 이 이미 무력화한 사유다")
         void classifiesRescueBlockedByDuplicateAsDuplicate() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("황남국밥", "129.21", "35.83", "FD6")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("황남국밥", "129.21", "35.83", "FD6"))));
 
             List<GroundedDay> days = stage.ground("경주",
                 List.of(curated(1, SlotType.CAFE, suggested("황남국밥")),
@@ -583,9 +605,9 @@ class GroundingStageTest {
         @Test
         @DisplayName("구제로 살아난 슬롯은 공석으로 세지 않는다")
         void rescuedSlotIsNotVacant() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.Found(
-                    document("흑돼지거리", "126.52", "33.51", "AT4")));
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.Found(
+                    document("흑돼지거리", "126.52", "33.51", "AT4"))));
 
             stage.ground("제주", List.of(curated(1, SlotType.MEAL, suggested("흑돼지거리"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -597,8 +619,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("슬롯 타입이 태그로 갈린다 — 저녁이 빠진 것과 산책이 빠진 것은 다른 사건이다")
         void tagsSlotType() {
-            when(kakaoLocalClient.lookupBestPlace(anyString(), anyString()))
-                .thenReturn(new PlaceLookup.NoResult());
+            when(kakaoLocalClient.lookupBestPlaceMono(anyString(), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NoResult()));
 
             stage.ground("경주", List.of(curated(1, SlotType.MEAL, suggested("없는집"))),
                 CandidatePool.empty(), CourseDeadline.unbounded());
@@ -610,8 +632,8 @@ class GroundingStageTest {
         @Test
         @DisplayName("합계가 새지 않는다 — 채운 슬롯 + 공석 = 전체 슬롯")
         void vacancyTotalAccountsForEverySlot() {
-            when(kakaoLocalClient.lookupBestPlace(eq("없는집"), anyString()))
-                .thenReturn(new PlaceLookup.NoResult());
+            when(kakaoLocalClient.lookupBestPlaceMono(eq("없는집"), anyString()))
+                .thenReturn(Mono.just(new PlaceLookup.NoResult()));
             CandidatePool pool = new CandidatePool(List.of(
                 new CandidateSlot(1, SlotType.CAFE,
                     List.of(seededCafe("커피플레이스", "경북 경주시 포석로 1080"))),

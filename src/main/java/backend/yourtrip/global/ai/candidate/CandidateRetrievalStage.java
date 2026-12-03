@@ -15,12 +15,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -36,11 +33,20 @@ import org.springframework.stereotype.Component;
  * <b>시더와 TourAPI 호출을 전부 함께 던져 한 번만 기다린다</b> — 소스별로 나눠 기다리면
  * 라운드가 셋으로 갈려 설계 지연 예산의 "네이버 ∥ TourAPI"가 깨진다.
  *
- * <p>day 단위로 감싸지 않는 이유는 따로 있다.
- * day 태스크가 자식 태스크를 기다리며 같은 풀의 스레드를 붙잡는데
- * ({@code placeGroundingExecutor} 하나를 공유하므로) 그건 풀 고갈을 부르는 구조다. 평평하게 펴면
- * 대기하는 스레드가 요청 스레드 하나뿐이고, 설계의 지연 예산("지오코딩 ≤3 → 네이버 ∥ TourAPI /
- * 풀 12")과도 그대로 맞는다.
+ * <h2>호출이 스레드를 쥐지 않는다</h2>
+ * 외부 호출은 전부 {@code Mono}로 조립돼 {@code toFuture()}로 시작된다. 호출 하나가 풀 스레드 하나를
+ * 붙잡던 예전 구조({@code placeGroundingExecutor}, 16스레드)에서는 네이버 제한기 대기까지 그 스레드
+ * 안에서 잤고, #229 부하테스트에서 16스레드가 전부 그 대기에 묶여 지오코딩·TourAPI 작업이 큐에
+ * 쌓였다(docs/tasks/ai-course-redesign/bottleneck-diagnosis.md 2-2절). 지금은 대기는 타이머가,
+ * 응답 대기는 Netty 이벤트 루프가 맡는다. <b>기다리는 스레드는 요청 스레드 하나뿐이다.</b>
+ *
+ * <p>그래서 동시 호출 수의 상한은 이제 풀 크기가 아니라 커넥션 풀과 각 API 의 속도 제한이다.
+ * 네이버는 {@code NaverRateLimiter}가 여전히 초당 한도를 지킨다 — 나가는 속도는 바뀌지 않았다.
+ *
+ * <h2>마감에 끊긴 호출은 취소한다</h2>
+ * 예산이 끝나면 끝나지 않은 호출의 {@code toFuture()} 원본을 {@code cancel}한다. 그 취소가 구독을
+ * 끊어 제한기 대기 타이머와 HTTP 커넥션까지 내려간다. 예전에는 끊긴 호출이 풀 스레드에서 끝까지
+ * 돌아 <b>아무도 쓰지 않을 응답</b>에 네이버 한도를 썼다.
  *
  * <h2>fail-open</h2>
  * 개별 호출 실패·0건·데드라인 초과는 <b>그 조각만</b> 비운다. 전부 실패하면 빈 풀을 돌려주고
@@ -72,18 +78,15 @@ public class CandidateRetrievalStage {
     private final NaverLocalSeedSource naverLocalSeedSource;
     private final TourApiSource tourApiSource;
     private final AiCourseMetrics metrics;
-    private final Executor placeGroundingExecutor;
 
     public CandidateRetrievalStage(AreaGeocoder areaGeocoder,
         NaverLocalSeedSource naverLocalSeedSource,
         TourApiSource tourApiSource,
-        AiCourseMetrics metrics,
-        @Qualifier("placeGroundingExecutor") Executor placeGroundingExecutor) {
+        AiCourseMetrics metrics) {
         this.areaGeocoder = areaGeocoder;
         this.naverLocalSeedSource = naverLocalSeedSource;
         this.tourApiSource = tourApiSource;
         this.metrics = metrics;
-        this.placeGroundingExecutor = placeGroundingExecutor;
     }
 
     public CandidatePool retrieve(String location, PlannerPlan plan, List<KeywordType> keywords,
@@ -128,6 +131,9 @@ public class CandidateRetrievalStage {
 
         List<SeedOutcome> seeds = collectSeeds(seedFutures);
         Map<Integer, List<TourOutcome>> tours = collectTours(tourCalls, tourFutures);
+        // 거둔 뒤에 취소한다. 순서가 반대면 기다림이 끝난 직후 막 도착한 응답까지 버린다.
+        cancelSeeds(seedFutures);
+        cancelUnfinished(tourFutures);
 
         return assemble(days, seeds, tours, preferredTags);
     }
@@ -141,8 +147,9 @@ public class CandidateRetrievalStage {
     private Map<Integer, GeocodeResult> geocodeDays(String location, List<PlannerDayPlan> days,
         CourseDeadline deadline) {
         List<CompletableFuture<Map.Entry<Integer, GeocodeResult>>> futures = days.stream()
-            .map(day -> submit(() -> Map.entry(day.day(),
-                areaGeocoder.geocode(location, day.area(), day.anchor()))))
+            .map(day -> areaGeocoder.geocode(location, day.area(), day.anchor())
+                .map(result -> Map.entry(day.day(), result))
+                .toFuture())
             .toList();
 
         Map<Integer, GeocodeResult> geocodes = new LinkedHashMap<>();
@@ -150,6 +157,7 @@ public class CandidateRetrievalStage {
             geocodes.put(entry.getKey(), entry.getValue());
             metrics.geocode(entry.getValue().outcome());
         }
+        cancelUnfinished(futures);
         // 예산에 잘려 답을 못 받은 day 도 FAILED 로 센다 — "물어보지 못했다"가 이 값의 뜻이고,
         // 조용히 빠지면 fallback 비율이 실제보다 좋아 보인다.
         for (int lost = days.size() - geocodes.size(); lost > 0; lost--) {
@@ -259,19 +267,18 @@ public class CandidateRetrievalStage {
      * 문제를 직접 누그러뜨리는 방향이다.
      *
      * <h3>기다리는 스레드는 없다</h3>
-     * 수식어 질의는 기본 질의가 끝난 콜백에서 제출한다. 그룹 단위 태스크 안에서 순서대로 부르면
-     * 수식어끼리도 직렬이 되고, 작업 스레드가 자식 결과를 기다리는 풀 고갈 구조가 된다(클래스 설명).
+     * 수식어 질의는 기본 질의가 끝난 콜백에서 시작한다. 그 콜백은 기본 질의 응답을 받은 이벤트 루프
+     * 스레드에서 돌고, 하는 일은 수식어 질의를 구독하는 것뿐이라 그 스레드를 붙잡지 않는다.
      */
     private List<SubmittedSeeds> submitSeeds(List<SeedGroup> groups, CourseDeadline deadline) {
         List<SubmittedSeeds> submitted = new ArrayList<>(groups.size());
         for (SeedGroup group : groups) {
             SeedSpec spec = group.base();
-            CompletableFuture<SeedOutcome> base = submit(() -> {
-                NaverLocalSeedSource.BaseSeed seed = naverLocalSeedSource.fetchBase(spec.area(),
+            CompletableFuture<SeedOutcome> base = naverLocalSeedSource.fetchBase(spec.area(),
                     spec.fallbackAreas(), spec.slotType(), spec.anchorLatitude(),
-                    spec.anchorLongitude());
-                return new SeedOutcome(spec, seed.batch(), seed.fullPage());
-            });
+                    spec.anchorLongitude())
+                .map(seed -> new SeedOutcome(spec, seed.batch(), seed.fullPage()))
+                .toFuture();
             CompletableFuture<List<CompletableFuture<SeedOutcome>>> modifiers =
                 base.thenApply(outcome -> outcome.fullPage() && !deadline.expired()
                     ? group.modifiers().stream().map(this::submitModifier).toList()
@@ -284,9 +291,25 @@ public class CandidateRetrievalStage {
     }
 
     private CompletableFuture<SeedOutcome> submitModifier(SeedSpec spec) {
-        return submit(() -> new SeedOutcome(spec, naverLocalSeedSource.fetch(spec.area(),
-            spec.fallbackAreas(), spec.slotType(), spec.modifier(), spec.anchorLatitude(),
-            spec.anchorLongitude()), false));
+        return naverLocalSeedSource.fetch(spec.area(), spec.fallbackAreas(), spec.slotType(),
+                spec.modifier(), spec.anchorLatitude(), spec.anchorLongitude())
+            .map(batch -> new SeedOutcome(spec, batch, false))
+            .toFuture();
+    }
+
+    /**
+     * 시더 호출 중 끝나지 않은 것을 취소한다.
+     *
+     * <p><b>수식어 질의는 아직 시작되지 않았을 수 있다.</b> 기본 질의의 콜백이 정리와 동시에 돌면
+     * 정리가 본 시점에는 수식어 목록이 비어 있다가 직후에 채워진다. 그래서 목록을 지금 들여다보지 않고
+     * {@code thenAccept}를 건다 — 이미 채워졌으면 바로, 아직이면 채워지는 순간 취소된다. 어느 순서로
+     * 겹쳐도 새어 나가는 호출이 없다.
+     */
+    private static void cancelSeeds(List<SubmittedSeeds> submitted) {
+        for (SubmittedSeeds seeds : submitted) {
+            seeds.base().cancel(true);
+            seeds.modifiers().thenAccept(CandidateRetrievalStage::cancelUnfinished);
+        }
     }
 
     /**
@@ -374,8 +397,10 @@ public class CandidateRetrievalStage {
 
     private List<CompletableFuture<TourOutcome>> submitTours(Collection<TourCall> calls) {
         return calls.stream()
-            .map(call -> submit(() -> new TourOutcome(call, tourApiSource.fetch(
-                call.latitude(), call.longitude(), call.contentTypeId()))))
+            .map(call -> tourApiSource.fetch(call.latitude(), call.longitude(),
+                    call.contentTypeId())
+                .map(batch -> new TourOutcome(call, batch))
+                .toFuture())
             .toList();
     }
 
@@ -510,10 +535,6 @@ public class CandidateRetrievalStage {
 
     // ── 병렬 실행 유틸 ────────────────────────────────────────────────────────
 
-    private <T> CompletableFuture<T> submit(Supplier<T> task) {
-        return CompletableFuture.supplyAsync(task, placeGroundingExecutor);
-    }
-
     /**
      * 데드라인까지 기다리고 <b>끝난 것만</b> 거둔다.
      *
@@ -557,6 +578,18 @@ public class CandidateRetrievalStage {
 
     private static long unfinished(Collection<? extends CompletableFuture<?>> futures) {
         return futures.stream().filter(future -> !future.isDone()).count();
+    }
+
+    /**
+     * 끝나지 않은 호출을 취소한다. 이미 끝난 future 의 {@code cancel}은 아무 일도 하지 않으므로
+     * 걸러 내지 않는다.
+     *
+     * <p><b>{@code toFuture()}가 돌려준 원본에 걸어야 한다.</b> 원본의 취소는 구독을 끊어 제한기 대기
+     * 타이머와 HTTP 까지 내려가지만, {@code thenApply}·{@code thenCompose}로 만든 파생 future 를
+     * 취소하면 파생 쪽만 취소 상태가 되고 원본 호출은 끝까지 돈다.
+     */
+    private static void cancelUnfinished(Collection<? extends CompletableFuture<?>> futures) {
+        futures.forEach(future -> future.cancel(true));
     }
 
     private static <T> List<T> collectDone(Collection<CompletableFuture<T>> futures) {

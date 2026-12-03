@@ -520,8 +520,7 @@ class CuratorOrderSensitivityProbeTest {
             "https://apis.data.go.kr/B551011/KorService2"), tourKey);
 
         return new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
-            new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient), metrics,
-            Runnable::run);
+            new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient), metrics);
     }
 
     /** 운영 설정과 <b>같은 모델·같은 추론 강도</b>. 다르면 여기서 잰 편향을 운영에 옮길 수 없다. */

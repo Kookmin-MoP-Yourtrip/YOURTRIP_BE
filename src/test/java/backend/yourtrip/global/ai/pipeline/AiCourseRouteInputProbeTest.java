@@ -354,9 +354,9 @@ class AiCourseRouteInputProbeTest {
             new PlannerAgent(llmClient, promptLoader, Runnable::run),
             new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
                 new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient),
-                metrics, Runnable::run),
+                metrics),
             new CuratorAgent(llmClient, promptLoader, metrics, Runnable::run),
-            new GroundingStage(kakaoClient, metrics, Runnable::run),
+            new GroundingStage(kakaoClient, metrics),
             routeOptimizer,
             metrics,
             // 예산을 넉넉히 준다 — 재려는 것은 지연이 아니라 동선이라, 데드라인에 걸려 단계가

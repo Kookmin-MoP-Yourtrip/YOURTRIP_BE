@@ -19,6 +19,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import reactor.core.publisher.Mono;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("TourApiSource — 관광지 목록을 후보로 (ROADMAP 5-8)")
@@ -95,12 +96,12 @@ class TourApiSourceTest {
         @Test
         @DisplayName("cat3 를 스타일 태그로 옮기고 거리는 API 가 준 dist 를 쓴다")
         void mapsCategoryAndDistance() {
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(Mono.just(
                 new TourApiResult.Found(List.of(
-                    place("불국사", "A02010800", 35.79, 129.33, 1250.0))));
+                    place("불국사", "A02010800", 35.79, 129.33, 1250.0)))));
 
             CandidateBatch batch = source.fetch(ANCHOR_LAT, ANCHOR_LON,
-                TourApiClient.CONTENT_TYPE_ATTRACTION);
+                TourApiClient.CONTENT_TYPE_ATTRACTION).block();
 
             PlaceCandidate candidate = batch.candidates().get(0);
             assertThat(candidate.source()).isEqualTo(CandidateSourceType.LISTED);
@@ -114,44 +115,44 @@ class TourApiSourceTest {
         @Test
         @DisplayName("레포츠는 EXPERIENCE 를 기본 슬롯으로 받는다")
         void leisureDefaultsToExperience() {
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(Mono.just(
                 new TourApiResult.Found(List.of(
-                    place("경주 카트장", "A03021000", 35.79, 129.33, 900.0))));
+                    place("경주 카트장", "A03021000", 35.79, 129.33, 900.0)))));
 
-            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_LEISURE)
+            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_LEISURE).block()
                 .candidates().get(0).slotType()).isEqualTo(SlotType.EXPERIENCE);
         }
 
         @Test
         @DisplayName("문화시설은 볼거리 슬롯군으로 받는다")
         void cultureDefaultsToAttraction() {
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(Mono.just(
                 new TourApiResult.Found(List.of(
-                    place("국립경주박물관", "A02060100", 35.83, 129.22, 700.0))));
+                    place("국립경주박물관", "A02060100", 35.83, 129.22, 700.0)))));
 
-            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_CULTURE)
+            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_CULTURE).block()
                 .candidates().get(0).slotType()).isEqualTo(SlotType.ATTRACTION);
         }
 
         @Test
         @DisplayName("dist 가 비면 거리를 비운다")
         void nullDistanceStaysNull() {
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(
-                new TourApiResult.Found(List.of(place("불국사", "A02010800", 35.79, 129.33, null))));
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(Mono.just(
+                new TourApiResult.Found(List.of(place("불국사", "A02010800", 35.79, 129.33, null)))));
 
-            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION)
+            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION).block()
                 .candidates().get(0).distanceKm()).isNull();
         }
 
         @Test
         @DisplayName("좌표 없는 항목은 후보가 되지 못한다")
         void dropsPlacesWithoutCoordinates() {
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(Mono.just(
                 new TourApiResult.Found(List.of(
                     place("좌표없음", "A02010800", null, null, 100.0),
-                    place("불국사", "A02010800", 35.79, 129.33, 1250.0))));
+                    place("불국사", "A02010800", 35.79, 129.33, 1250.0)))));
 
-            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION)
+            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION).block()
                 .candidates()).extracting(PlaceCandidate::name).containsExactly("불국사");
         }
 
@@ -159,10 +160,10 @@ class TourApiSourceTest {
         @DisplayName("매핑에 없는 cat3 는 태그 없이 통과한다 — 필터가 아니라 표시다")
         void unmappedCategoryPassesThrough() {
             CandidateBatch batch;
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(
-                new TourApiResult.Found(List.of(place("무명", "Z99999999", 35.79, 129.33, 500.0))));
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(Mono.just(
+                new TourApiResult.Found(List.of(place("무명", "Z99999999", 35.79, 129.33, 500.0)))));
 
-            batch = source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION);
+            batch = source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION).block();
 
             assertThat(batch.candidates()).hasSize(1);
             assertThat(batch.candidates().get(0).styleTags()).isEmpty();
@@ -176,21 +177,21 @@ class TourApiSourceTest {
         @Test
         @DisplayName("0건은 EMPTY 다")
         void emptyResult() {
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt()))
-                .thenReturn(new TourApiResult.Empty());
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt()))
+                .thenReturn(Mono.just(new TourApiResult.Empty()));
 
-            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION)
+            assertThat(source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION).block()
                 .outcome()).isEqualTo(CandidateOutcome.EMPTY);
         }
 
         @Test
         @DisplayName("일일 한도 초과는 FAILED 로 사유까지 남긴다")
         void quotaExceeded() {
-            when(tourApiClient.search(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(
-                new TourApiResult.Failed(ApiFailureCause.QUOTA_EXCEEDED, "22"));
+            when(tourApiClient.searchMono(anyDouble(), anyDouble(), anyInt(), anyInt())).thenReturn(Mono.just(
+                new TourApiResult.Failed(ApiFailureCause.QUOTA_EXCEEDED, "22")));
 
             CandidateBatch batch =
-                source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION);
+                source.fetch(ANCHOR_LAT, ANCHOR_LON, TourApiClient.CONTENT_TYPE_ATTRACTION).block();
 
             assertThat(batch.outcome()).isEqualTo(CandidateOutcome.FAILED);
             assertThat(batch.cause()).isEqualTo(ApiFailureCause.QUOTA_EXCEEDED);

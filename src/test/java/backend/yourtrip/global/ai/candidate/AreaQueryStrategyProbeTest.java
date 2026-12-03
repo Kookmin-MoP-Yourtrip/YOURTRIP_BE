@@ -184,13 +184,13 @@ class AreaQueryStrategyProbeTest {
 
                 // 전 전략이 공유하는 기준점 둘. 같은 좌표라야 거리 비교가 성립한다.
                 GeocodeResult anchorPoint =
-                    geocoder.geocode(region.name(), day.area(), day.anchor());
+                    geocoder.geocode(region.name(), day.area(), day.anchor()).block();
                 // area 첫 지명의 좌표. anchor 기준 거리가 ANCHOR 전략에 기우는 것을 대조한다.
                 GeocodeResult areaPoint =
-                    geocoder.geocode(region.name(), null, firstSegment(day.area()));
+                    geocoder.geocode(region.name(), null, firstSegment(day.area())).block();
 
                 // anchor 없이 area 만으로 좌표가 잡히는지 — 손대지는 않고 기록만 한다(#110 결정 2).
-                GeocodeResult areaOnly = geocoder.geocode(region.name(), day.area(), null);
+                GeocodeResult areaOnly = geocoder.geocode(region.name(), day.area(), null).block();
                 areaOnlyGeocode.merge(areaOnly.outcome(), 1, Integer::sum);
 
                 for (Strategy strategy : Strategy.values()) {
@@ -220,7 +220,7 @@ class AreaQueryStrategyProbeTest {
         // 전략끼리만 비교하는 측정이라 재질의는 끈다 — 켜면 어느 전략이든 도시 전체로
         // 살아나서 "권역명이 검색되는가" 라는 질문 자체가 사라진다.
         CandidateBatch batch = seedSource.fetch(prefix, List.of(), slotType, null,
-            latitudeOf(anchorPoint), longitudeOf(anchorPoint));
+            latitudeOf(anchorPoint), longitudeOf(anchorPoint)).block();
 
         return new Row(region, day.day(), day.area(), day.anchor(), strategy, slotType,
             NaverLocalSeedSource.buildQuery(prefix, slotType, null), batch.candidates().size(),
@@ -336,7 +336,7 @@ class AreaQueryStrategyProbeTest {
         System.out.println("-".repeat(66));
 
         for (Case one : OBSERVED) {
-            GeocodeResult point = geocoder.geocode(one.location(), one.area(), one.anchor());
+            GeocodeResult point = geocoder.geocode(one.location(), one.area(), one.anchor()).block();
             Double lat = latitudeOf(point);
             Double lon = longitudeOf(point);
 
@@ -408,7 +408,7 @@ class AreaQueryStrategyProbeTest {
             return List.of();
         }
         return cache.computeIfAbsent(term + "|" + slot + "|" + lat,
-            key -> source.fetch(term, List.of(), slot, null, lat, lon).candidates());
+            key -> source.fetch(term, List.of(), slot, null, lat, lon).block().candidates());
     }
 
     private static List<PlaceCandidate> concat(List<PlaceCandidate> left,

@@ -51,6 +51,8 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 /**
  * 네이버 지역검색 <b>질의 구성 감사</b> (이슈 #179). <b>OpenAI(Planner)·네이버·카카오·TourAPI를 실제로
@@ -185,24 +187,34 @@ class NaverQueryAuditProbeTest {
             this.consumed.clear();
         }
 
-        /** 기본 질의는 스테이지가 이쪽으로 부른다(첫 응답이 꽉 찼는지가 함께 온다). */
+        /**
+         * 기본 질의는 스테이지가 이쪽으로 부른다(첫 응답이 꽉 찼는지가 함께 온다).
+         *
+         * <p>감사는 호출 전후의 클라이언트 기록을 비교하므로 질의 하나를 끝까지 기다려야 한다. 그래서
+         * 블로킹이 허용되는 스레드({@code boundedElastic})로 옮겨 기다린다 — 수식어 질의는 Netty 이벤트
+         * 루프의 콜백에서 시작되는데, 그 스레드에서 {@code block()}하면 Reactor 가 예외를 던진다.
+         */
         @Override
-        public BaseSeed fetchBase(String area, List<Fallback> fallbacks, SlotType slotType,
+        public Mono<BaseSeed> fetchBase(String area, List<Fallback> fallbacks, SlotType slotType,
             Double anchorLatitude, Double anchorLongitude) {
-            BaseSeed[] seed = new BaseSeed[1];
-            audit(area, slotType, null, () -> {
-                seed[0] = super.fetchBase(area, fallbacks, slotType, anchorLatitude,
-                    anchorLongitude);
-                return seed[0].batch();
-            });
-            return seed[0];
+            return Mono.fromCallable(() -> {
+                BaseSeed[] seed = new BaseSeed[1];
+                audit(area, slotType, null, () -> {
+                    seed[0] = super.fetchBase(area, fallbacks, slotType, anchorLatitude,
+                        anchorLongitude).block();
+                    return seed[0].batch();
+                });
+                return seed[0];
+            }).subscribeOn(Schedulers.boundedElastic());
         }
 
         @Override
-        public CandidateBatch fetch(String area, List<Fallback> fallbacks, SlotType slotType,
+        public Mono<CandidateBatch> fetch(String area, List<Fallback> fallbacks, SlotType slotType,
             StyleTag modifier, Double anchorLatitude, Double anchorLongitude) {
-            return audit(area, slotType, modifier, () -> super.fetch(area, fallbacks, slotType,
-                modifier, anchorLatitude, anchorLongitude));
+            return Mono.fromCallable(() -> audit(area, slotType, modifier,
+                    () -> super.fetch(area, fallbacks, slotType, modifier, anchorLatitude,
+                        anchorLongitude).block()))
+                .subscribeOn(Schedulers.boundedElastic());
         }
 
         private CandidateBatch audit(String area, SlotType slotType, StyleTag modifier,
@@ -273,7 +285,7 @@ class NaverQueryAuditProbeTest {
             TourApiConfig.buildTourApiWebClient("https://apis.data.go.kr/B551011/KorService2"),
             tourKey));
         CandidateRetrievalStage stage = new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
-            seedSource, tourSource, metrics, Runnable::run);
+            seedSource, tourSource, metrics);
         PlannerAgent planner = PipelineBenchmarkWiring.planner(registry, openAiKey, LIMITS,
             Runnable::run);
 

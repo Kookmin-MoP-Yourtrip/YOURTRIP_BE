@@ -14,6 +14,7 @@ import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
 
 /**
  * 네이버 지역검색 시더를 후보로 바꾸는 어댑터 — <b>전 슬롯의 인기 축</b> (ROADMAP 5-8).
@@ -106,10 +107,10 @@ public class NaverLocalSeedSource {
      *                  모자라면 그쪽도 모자랄 가능성이 높고, 전부 재질의하면 호출만 배로 늘어난다
      * @param anchorLatitude 권역 중심 좌표. null이면 {@code distanceKm}을 채우지 않는다
      */
-    public CandidateBatch fetch(String area, List<Fallback> fallbacks, SlotType slotType,
+    public Mono<CandidateBatch> fetch(String area, List<Fallback> fallbacks, SlotType slotType,
         StyleTag modifier, Double anchorLatitude, Double anchorLongitude) {
         return search(area, fallbacks, slotType, modifier, anchorLatitude, anchorLongitude)
-            .batch();
+            .map(BaseSeed::batch);
     }
 
     /**
@@ -123,7 +124,7 @@ public class NaverLocalSeedSource {
      * 그 권역에 데이터를 얼마나 갖고 있는지를 말하지 못한다. 재질의 결과도 보지 않는다 — 넓힌 지명의
      * 결과는 이 권역의 두께가 아니다.
      */
-    public BaseSeed fetchBase(String area, List<Fallback> fallbacks, SlotType slotType,
+    public Mono<BaseSeed> fetchBase(String area, List<Fallback> fallbacks, SlotType slotType,
         Double anchorLatitude, Double anchorLongitude) {
         return search(area, fallbacks, slotType, null, anchorLatitude, anchorLongitude);
     }
@@ -135,46 +136,78 @@ public class NaverLocalSeedSource {
     public record BaseSeed(CandidateBatch batch, boolean fullPage) {
     }
 
-    private BaseSeed search(String area, List<Fallback> fallbacks, SlotType slotType,
+    /**
+     * 기본 질의 1회 + 필요하면 재질의 캐스케이드.
+     *
+     * <p>{@code Mono.defer}로 감싸 <b>구독할 때마다 새 {@code asked} 집합</b>을 쓴다. 조립 시점에
+     * 만들면 같은 Mono 를 두 번 구독했을 때 두 번째가 첫 번째의 기록을 보고 재질의를 건너뛴다.
+     */
+    private Mono<BaseSeed> search(String area, List<Fallback> fallbacks, SlotType slotType,
         StyleTag modifier, Double anchorLatitude, Double anchorLongitude) {
-        Set<String> asked = new LinkedHashSet<>();
-        String primary = AreaQueryNormalizer.toSearchTerm(area);
-        markAsked(asked, primary);
+        return Mono.defer(() -> {
+            Set<String> asked = new LinkedHashSet<>();
+            String primary = AreaQueryNormalizer.toSearchTerm(area);
+            markAsked(asked, primary);
 
-        Searched first = searchOnce(primary, slotType, modifier, SeedScope.AREA,
-            anchorLatitude, anchorLongitude);
-        CandidateBatch batch = first.batch();
-        boolean fullPage = first.returned() >= NaverLocalClient.MAX_DISPLAY;
-        if (modifier != null || batch.outcome() == CandidateOutcome.FAILED
-            || fallbacks == null || fallbacks.isEmpty()) {
-            // FAILED 는 "물어보지 못했다"라 재질의 대상이 아니다 — "물어봤는데 없더라"와 다른
-            // 사건이고, 여기에 재질의를 걸면 네이버 장애 때 호출만 배로 늘어난다(4-1).
-            return new BaseSeed(batch, fullPage);
+            return searchOnce(primary, slotType, modifier, SeedScope.AREA,
+                anchorLatitude, anchorLongitude).flatMap(first -> {
+                    CandidateBatch batch = first.batch();
+                    boolean fullPage = first.returned() >= NaverLocalClient.MAX_DISPLAY;
+                    if (modifier != null || batch.outcome() == CandidateOutcome.FAILED
+                        || fallbacks == null || fallbacks.isEmpty()) {
+                        // FAILED 는 "물어보지 못했다"라 재질의 대상이 아니다 — "물어봤는데 없더라"와
+                        // 다른 사건이고, 여기에 재질의를 걸면 네이버 장애 때 호출만 배로 늘어난다(4-1).
+                        return Mono.just(new BaseSeed(batch, fullPage));
+                    }
+                    Widening widening = new Widening(area, fallbacks, slotType, asked,
+                        anchorLatitude, anchorLongitude);
+                    return widen(widening, 0,
+                        CandidateMerger.dedupeWithinSource(batch.candidates()))
+                        .map(merged -> new BaseSeed(CandidateBatch.of(merged), fullPage));
+                });
+        });
+    }
+
+    /** 재질의 캐스케이드 내내 변하지 않는 값. 재귀 호출마다 인자를 여섯 개씩 넘기지 않으려는 묶음이다. */
+    private record Widening(String area, List<Fallback> fallbacks, SlotType slotType,
+                            Set<String> asked, Double anchorLatitude, Double anchorLongitude) {
+    }
+
+    /**
+     * {@code index}번째 단계부터 재질의한다. <b>앞 질의의 결과로 다음 질의 여부를 정하므로</b> 병렬로
+     * 던지지 않고 {@code flatMap}으로 잇는다 — 동기 시절 반복문의 {@code break}·{@code continue}가
+     * 각각 "현재 값으로 끝내기"·"다음 index 로 넘어가기"가 된다.
+     *
+     * <p>재질의에는 수식어가 붙지 않는다. 수식어 질의는 위에서 이미 재질의 없이 끝났다.
+     */
+    private Mono<List<PlaceCandidate>> widen(Widening w, int index,
+        List<PlaceCandidate> merged) {
+        if (index >= w.fallbacks().size()) {
+            return Mono.just(merged);
         }
-
-        List<PlaceCandidate> merged =
-            CandidateMerger.dedupeWithinSource(batch.candidates());
-        for (Fallback fallback : fallbacks) {
-            if (merged.size() >= fallback.minCandidates()) {
-                break;
-            }
-            String term = AreaQueryNormalizer.toSearchTerm(fallback.area());
-            if (!markAsked(asked, term)) {
-                continue;
-            }
-            log.debug("권역 '{}' 의 {} 후보가 {}건뿐이라 '{}' 로 더 모은다",
-                area, slotType, merged.size(), term);
-
-            CandidateBatch next = searchOnce(term, slotType, modifier, fallback.scope(),
-                anchorLatitude, anchorLongitude).batch();
-            if (next.outcome() == CandidateOutcome.FAILED) {
-                // 여기까지 모은 것은 살린다. 실패를 돌려주면 앞 단계의 성과까지 버리게 된다.
-                log.debug("'{}' 재질의가 실패했다 — 지금까지 모은 {}건으로 진행한다", term, merged.size());
-                break;
-            }
-            merged = CandidateMerger.dedupeWithinSource(concat(merged, next.candidates()));
+        Fallback fallback = w.fallbacks().get(index);
+        if (merged.size() >= fallback.minCandidates()) {
+            return Mono.just(merged);
         }
-        return new BaseSeed(CandidateBatch.of(merged), fullPage);
+        String term = AreaQueryNormalizer.toSearchTerm(fallback.area());
+        if (!markAsked(w.asked(), term)) {
+            return widen(w, index + 1, merged);
+        }
+        log.debug("권역 '{}' 의 {} 후보가 {}건뿐이라 '{}' 로 더 모은다",
+            w.area(), w.slotType(), merged.size(), term);
+
+        return searchOnce(term, w.slotType(), null, fallback.scope(),
+            w.anchorLatitude(), w.anchorLongitude()).flatMap(searched -> {
+                CandidateBatch next = searched.batch();
+                if (next.outcome() == CandidateOutcome.FAILED) {
+                    // 여기까지 모은 것은 살린다. 실패를 돌려주면 앞 단계의 성과까지 버리게 된다.
+                    log.debug("'{}' 재질의가 실패했다 — 지금까지 모은 {}건으로 진행한다",
+                        term, merged.size());
+                    return Mono.just(merged);
+                }
+                return widen(w, index + 1,
+                    CandidateMerger.dedupeWithinSource(concat(merged, next.candidates())));
+            });
     }
 
     /**
@@ -202,19 +235,18 @@ public class NaverLocalSeedSource {
     private record Searched(CandidateBatch batch, int returned) {
     }
 
-    private Searched searchOnce(String area, SlotType slotType, StyleTag modifier,
+    private Mono<Searched> searchOnce(String area, SlotType slotType, StyleTag modifier,
         SeedScope scope, Double anchorLatitude, Double anchorLongitude) {
         String query = buildQuery(area, slotType, modifier);
-        NaverLocalResult result = naverLocalClient.search(query, NaverLocalClient.MAX_DISPLAY);
-
-        return switch (result) {
-            case NaverLocalResult.Found found -> new Searched(CandidateBatch.of(toCandidates(
-                found.places(), slotType, modifier, scope, anchorLatitude, anchorLongitude)),
-                found.places().size());
-            case NaverLocalResult.Empty ignored -> new Searched(CandidateBatch.empty(), 0);
-            case NaverLocalResult.Failed failed ->
-                new Searched(CandidateBatch.failed(failed.cause()), 0);
-        };
+        return naverLocalClient.searchMono(query, NaverLocalClient.MAX_DISPLAY)
+            .map(result -> switch (result) {
+                case NaverLocalResult.Found found -> new Searched(CandidateBatch.of(toCandidates(
+                    found.places(), slotType, modifier, scope, anchorLatitude, anchorLongitude)),
+                    found.places().size());
+                case NaverLocalResult.Empty ignored -> new Searched(CandidateBatch.empty(), 0);
+                case NaverLocalResult.Failed failed ->
+                    new Searched(CandidateBatch.failed(failed.cause()), 0);
+            });
     }
 
     /**

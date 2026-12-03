@@ -217,10 +217,9 @@ class AiCourseDayShapeProbeTest {
         return new AiCoursePipeline(
             new PlannerAgent(llmClient, promptLoader, Runnable::run),
             new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
-                new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient), metrics,
-                Runnable::run),
+                new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient), metrics),
             new CuratorAgent(llmClient, promptLoader, metrics, Runnable::run),
-            new GroundingStage(kakaoClient, metrics, Runnable::run),
+            new GroundingStage(kakaoClient, metrics),
             new RouteOptimizer(),
             metrics,
             // 예산을 넉넉히 준다 — 여기서 재려는 것은 지연이 아니라 하루의 모양이라,

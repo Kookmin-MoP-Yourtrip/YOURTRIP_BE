@@ -221,7 +221,7 @@ class SeedDistanceCapProbeTest {
         all.addAll(INCIDENTS);
 
         for (Case one : all) {
-            GeocodeResult point = geocoder.geocode(one.location(), one.area(), one.anchor());
+            GeocodeResult point = geocoder.geocode(one.location(), one.area(), one.anchor()).block();
             Double lat = latitudeOf(point);
             Double lon = longitudeOf(point);
 
@@ -336,7 +336,7 @@ class SeedDistanceCapProbeTest {
         System.out.println("-".repeat(96));
         for (Case incident : INCIDENTS) {
             GeocodeResult point =
-                geocoder.geocode(incident.location(), incident.area(), incident.anchor());
+                geocoder.geocode(incident.location(), incident.area(), incident.anchor()).block();
             List<NaverLocalSeedSource.Fallback> rungs = List.of(
                 new NaverLocalSeedSource.Fallback(incident.anchor(), ANCHOR_FILL_THRESHOLD,
                     SeedScope.ANCHOR),
@@ -345,7 +345,7 @@ class SeedDistanceCapProbeTest {
 
             for (SlotType slot : SLOTS) {
                 List<PlaceCandidate> actual = seedSource.fetch(incident.area(), rungs, slot, null,
-                    latitudeOf(point), longitudeOf(point)).candidates();
+                    latitudeOf(point), longitudeOf(point)).block().candidates();
                 double farthest = actual.stream()
                     .filter(candidate -> candidate.distanceKm() != null)
                     .mapToDouble(PlaceCandidate::distanceKm)
@@ -441,7 +441,7 @@ class SeedDistanceCapProbeTest {
             return List.of();
         }
         return cache.computeIfAbsent(term + "|" + slot + "|" + lat,
-            key -> source.fetch(term, List.of(), slot, null, lat, lon).candidates());
+            key -> source.fetch(term, List.of(), slot, null, lat, lon).block().candidates());
     }
 
     private static Double latitudeOf(GeocodeResult point) {

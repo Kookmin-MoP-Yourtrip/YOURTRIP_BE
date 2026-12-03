@@ -29,11 +29,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -42,6 +39,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 /**
  * {@link CandidateRetrievalStage} 단위 테스트 (ROADMAP 5-8).
@@ -72,7 +71,7 @@ class CandidateRetrievalStageTest {
     void setUp() {
         meterRegistry = new SimpleMeterRegistry();
         stage = new CandidateRetrievalStage(areaGeocoder, naverLocalSeedSource, tourApiSource,
-            new AiCourseMetrics(meterRegistry), Runnable::run);
+            new AiCourseMetrics(meterRegistry));
     }
 
     private double counted(String name, String... tags) {
@@ -91,7 +90,7 @@ class CandidateRetrievalStageTest {
 
     private void geocodeSucceeds() {
         when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-            .thenReturn(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT));
+            .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT)));
     }
 
     /**
@@ -102,19 +101,19 @@ class CandidateRetrievalStageTest {
     private void naverReturns(PlaceCandidate... candidates) {
         CandidateBatch batch = CandidateBatch.of(List.of(candidates));
         lenient().when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
-            .thenReturn(new NaverLocalSeedSource.BaseSeed(batch, true));
+            .thenReturn(Mono.just(new NaverLocalSeedSource.BaseSeed(batch, true)));
         lenient().when(naverLocalSeedSource.fetch(anyString(), any(), any(), any(), any(), any()))
-            .thenReturn(batch);
+            .thenReturn(Mono.just(batch));
     }
 
     private void naverBase(CandidateBatch batch, boolean fullPage) {
         when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
-            .thenReturn(new NaverLocalSeedSource.BaseSeed(batch, fullPage));
+            .thenReturn(Mono.just(new NaverLocalSeedSource.BaseSeed(batch, fullPage)));
     }
 
     private void tourReturns(PlaceCandidate... candidates) {
         when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-            .thenReturn(CandidateBatch.of(List.of(candidates)));
+            .thenReturn(Mono.just(CandidateBatch.of(List.of(candidates))));
     }
 
     @Nested
@@ -127,7 +126,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverReturns();
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             // [ATTRACTION, MEAL, ATTRACTION] — ATTRACTION 이 두 자리다.
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION, SlotType.MEAL,
@@ -162,7 +161,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverReturns();
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION, SlotType.STROLL,
                 SlotType.VIEWPOINT, SlotType.EXPERIENCE)), COUPLE, CourseDeadline.unbounded());
@@ -180,7 +179,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverReturns();
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             // 자연 키워드 → 자연(장소 종류) · 숨은(가게 속성).
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION, SlotType.VIEWPOINT)),
@@ -240,8 +239,8 @@ class CandidateRetrievalStageTest {
             naverBase(CandidateBatch.of(List.of(
                 CandidateFixtures.seeded("기본카페", 1, ANCHOR_LAT, ANCHOR_LON))), true);
             when(naverLocalSeedSource.fetch(anyString(), any(), any(), any(), any(), any()))
-                .thenReturn(CandidateBatch.of(List.of(
-                    CandidateFixtures.seeded("루프탑카페", 1, ANCHOR_LAT, ANCHOR_LON))));
+                .thenReturn(Mono.just(CandidateBatch.of(List.of(
+                    CandidateFixtures.seeded("루프탑카페", 1, ANCHOR_LAT, ANCHOR_LON)))));
 
             stage.retrieve("경주", plan(day(1, SlotType.CAFE)), COUPLE,
                 CourseDeadline.unbounded());
@@ -258,7 +257,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverReturns();
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             // ATTRACTION 과 VIEWPOINT 는 같은 12·14 를 요구한다 — 네 번이 아니라 두 번이어야 한다.
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION, SlotType.VIEWPOINT,
@@ -404,7 +403,7 @@ class CandidateRetrievalStageTest {
         @DisplayName("지오코딩이 실패하면 그 day 의 TourAPI 만 건너뛴다 — 시더는 그대로 돈다")
         void geocodeFailureSkipsOnlyTourApi() {
             when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-                .thenReturn(GeocodeResult.failed());
+                .thenReturn(Mono.just(GeocodeResult.failed()));
             naverReturns(CandidateFixtures.seeded("대릉원", 1, ANCHOR_LAT, ANCHOR_LON));
 
             CandidatePool pool = stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)),
@@ -435,7 +434,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverBase(CandidateBatch.failed(ApiFailureCause.TRANSPORT_ERROR), false);
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.failed(ApiFailureCause.TRANSPORT_ERROR));
+                .thenReturn(Mono.just(CandidateBatch.failed(ApiFailureCause.TRANSPORT_ERROR)));
 
             CandidatePool pool = stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)),
                 List.of(), CourseDeadline.unbounded());
@@ -449,7 +448,7 @@ class CandidateRetrievalStageTest {
         @DisplayName("예산이 이미 소진됐으면 아무것도 부르지 않는다")
         void expiredDeadlineSkipsEverything() {
             lenient().when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-                .thenReturn(GeocodeResult.failed());
+                .thenReturn(Mono.just(GeocodeResult.failed()));
 
             CandidatePool pool = stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)),
                 List.of(), CourseDeadline.startingNow(Duration.ZERO));
@@ -500,12 +499,12 @@ class CandidateRetrievalStageTest {
         @DisplayName("좌표가 다르면 각각 부른다 — 권역이 갈린 여행은 합치지 않는다")
         void differentCoordinatesCallSeparately() {
             when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-                .thenReturn(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT))
-                .thenReturn(GeocodeResult.resolved(CandidateFixtures.CHEOMSEONGDAE_LAT,
-                    CandidateFixtures.CHEOMSEONGDAE_LON, GeocodeOutcome.HIT));
+                .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT)))
+                .thenReturn(Mono.just(GeocodeResult.resolved(CandidateFixtures.CHEOMSEONGDAE_LAT,
+                    CandidateFixtures.CHEOMSEONGDAE_LON, GeocodeOutcome.HIT)));
             naverReturns();
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION), day(2, SlotType.ATTRACTION)),
                 List.of(), CourseDeadline.unbounded());
@@ -520,7 +519,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverReturns();
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION), day(2, SlotType.ATTRACTION)),
                 List.of(), CourseDeadline.unbounded());
@@ -537,46 +536,38 @@ class CandidateRetrievalStageTest {
     class OneRound {
 
         /**
-         * <b>진짜 스레드풀을 쓰는 유일한 테스트다.</b> 다른 테스트는 {@code Runnable::run} 으로
-         * 결정론을 얻지만, "두 소스가 동시에 떠 있는가"는 직렬 실행에서는 물을 수조차 없는 질문이다.
+         * "두 소스가 동시에 떠 있는가"를 묻는다. 시더 응답이 <b>TourAPI 호출이 시작된 뒤에야</b> 오게
+         * 걸어 둔다 — 라운드가 갈려 있으면(시더를 다 기다린 뒤 TourAPI 를 던지면) 시더는 영영 응답하지
+         * 못하고 2초 뒤 타임아웃 오류로 끝나, 그 슬롯의 후보가 비게 된다.
          *
-         * <p>시더가 TourAPI 호출을 기다리게 걸어 둔다 — 라운드가 갈려 있으면 그 래치는 시더가
-         * 전부 끝난 뒤에야 풀리므로 대기가 타임아웃으로 끝난다.
+         * <p>예전에는 진짜 스레드풀로 같은 질문을 했다. 호출이 스레드를 쥐지 않게 된 지금은 "동시에 떠
+         * 있다"가 "둘 다 구독됐다"와 같은 뜻이라 스레드 없이 물을 수 있다.
          */
         @Test
         @DisplayName("시더가 TourAPI 를 기다려도 교착되지 않는다 — 둘이 함께 떠 있다")
-        void bothSourcesAreInFlightTogether() throws Exception {
-            ExecutorService pool = Executors.newFixedThreadPool(4);
-            CountDownLatch tourCalled = new CountDownLatch(1);
+        void bothSourcesAreInFlightTogether() {
+            Sinks.Empty<Void> tourStarted = Sinks.empty();
             AtomicBoolean seedSawTour = new AtomicBoolean(false);
 
             when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-                .thenReturn(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT));
+                .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT)));
             when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
-                .thenAnswer(invocation -> {
-                    seedSawTour.set(tourCalled.await(2, TimeUnit.SECONDS));
-                    return new NaverLocalSeedSource.BaseSeed(CandidateBatch.of(List.of(
-                        CandidateFixtures.seeded("대릉원", 1, ANCHOR_LAT, ANCHOR_LON))), false);
-                });
+                .thenReturn(tourStarted.asMono()
+                    .timeout(Duration.ofSeconds(2))
+                    .doOnSuccess(ignored -> seedSawTour.set(true))
+                    .thenReturn(new NaverLocalSeedSource.BaseSeed(CandidateBatch.of(List.of(
+                        CandidateFixtures.seeded("대릉원", 1, ANCHOR_LAT, ANCHOR_LON))), false)));
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenAnswer(invocation -> {
-                    tourCalled.countDown();
-                    return CandidateBatch.empty();
-                });
+                .thenReturn(Mono.fromRunnable(tourStarted::tryEmitEmpty)
+                    .thenReturn(CandidateBatch.empty()));
 
-            CandidateRetrievalStage parallelStage = new CandidateRetrievalStage(areaGeocoder,
-                naverLocalSeedSource, tourApiSource, new AiCourseMetrics(meterRegistry), pool);
-            try {
-                CandidatePool result = parallelStage.retrieve("경주",
-                    plan(day(1, SlotType.ATTRACTION)), List.of(), CourseDeadline.unbounded());
+            CandidatePool result = stage.retrieve("경주",
+                plan(day(1, SlotType.ATTRACTION)), List.of(), CourseDeadline.unbounded());
 
-                assertThat(seedSawTour)
-                    .as("시더가 도는 동안 TourAPI 호출이 시작되지 않았다면 라운드가 갈린 것이다")
-                    .isTrue();
-                assertThat(result.findOrEmpty(1, SlotType.ATTRACTION).candidates()).hasSize(1);
-            } finally {
-                pool.shutdownNow();
-            }
+            assertThat(seedSawTour)
+                .as("시더가 도는 동안 TourAPI 호출이 시작되지 않았다면 라운드가 갈린 것이다")
+                .isTrue();
+            assertThat(result.findOrEmpty(1, SlotType.ATTRACTION).candidates()).hasSize(1);
         }
 
         /**
@@ -586,27 +577,20 @@ class CandidateRetrievalStageTest {
         @Test
         @DisplayName("마감까지 끝나지 못한 호출을 소스별로 세어 진단 로그에 남긴다")
         void logsUnfinishedCallsAtDeadline() {
-            ExecutorService pool = Executors.newFixedThreadPool(4);
-            CountDownLatch release = new CountDownLatch(1);
             Logger logger = (Logger) LoggerFactory.getLogger(CandidateRetrievalStage.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
             appender.start();
             logger.addAppender(appender);
 
             when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-                .thenReturn(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT));
+                .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT)));
             when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
-                .thenReturn(new NaverLocalSeedSource.BaseSeed(CandidateBatch.empty(), false));
+                .thenReturn(Mono.just(new NaverLocalSeedSource.BaseSeed(CandidateBatch.empty(), false)));
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenAnswer(invocation -> {
-                    release.await(5, TimeUnit.SECONDS);
-                    return CandidateBatch.empty();
-                });
+                .thenReturn(Mono.never());
 
-            CandidateRetrievalStage parallelStage = new CandidateRetrievalStage(areaGeocoder,
-                naverLocalSeedSource, tourApiSource, new AiCourseMetrics(meterRegistry), pool);
             try {
-                parallelStage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)), List.of(),
+                stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)), List.of(),
                     CourseDeadline.startingNow(Duration.ofMillis(300)));
 
                 assertThat(appender.list)
@@ -622,10 +606,74 @@ class CandidateRetrievalStageTest {
                         assertThat(args[5]).as("미완료 TourAPI").isEqualTo((long) (int) args[6]);
                     });
             } finally {
-                release.countDown();
                 logger.detachAppender(appender);
-                pool.shutdownNow();
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("마감 취소 — 끊긴 호출은 끝까지 돌지 않는다")
+    class CancelAtDeadline {
+
+        /**
+         * 마감에 끊긴 호출의 구독이 실제로 취소되는가. 취소가 원천까지 내려가야 네이버 제한기 대기
+         * 타이머와 HTTP 커넥션이 풀린다 — 예전에는 끊긴 호출이 풀 스레드에서 끝까지 돌아, 아무도 쓰지
+         * 않을 응답에 네이버 한도를 썼다.
+         */
+        @Test
+        @DisplayName("마감까지 끝나지 못한 시더·TourAPI 호출의 구독을 취소한다")
+        void cancelsUnfinishedCalls() {
+            AtomicInteger seedCancelled = new AtomicInteger();
+            AtomicInteger tourCancelled = new AtomicInteger();
+            AtomicInteger tourCalls = new AtomicInteger();
+
+            when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
+                .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT)));
+            when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
+                .thenReturn(Mono.<NaverLocalSeedSource.BaseSeed>never()
+                    .doOnCancel(seedCancelled::incrementAndGet));
+            when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
+                .thenAnswer(invocation -> {
+                    tourCalls.incrementAndGet();
+                    return Mono.<CandidateBatch>never().doOnCancel(tourCancelled::incrementAndGet);
+                });
+
+            CandidatePool result = stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)),
+                List.of(), CourseDeadline.startingNow(Duration.ofMillis(200)));
+
+            assertThat(result.isEmpty()).isTrue();
+            assertThat(seedCancelled).as("기본 질의 1건(관광 슬롯 하나)").hasValue(1);
+            assertThat(tourCalls.get()).isPositive();
+            assertThat(tourCancelled).hasValue(tourCalls.get());
+        }
+
+        /**
+         * 수식어 질의는 기본 질의가 끝난 콜백에서 시작되므로, 정리 시점에 기본 질의 future 만 보고는
+         * 닿지 않는다. 기본 질의가 꽉 찬 응답을 바로 돌려줘 수식어 질의가 떠 있는 상태에서 마감이 오게
+         * 만든다.
+         */
+        @Test
+        @DisplayName("기본 질의 뒤에 이어 던진 수식어 질의도 마감에 취소된다")
+        void cancelsModifierQueries() {
+            AtomicInteger modifierCancelled = new AtomicInteger();
+            AtomicInteger modifierCalls = new AtomicInteger();
+
+            when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
+                .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT)));
+            when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
+                .thenReturn(Mono.just(new NaverLocalSeedSource.BaseSeed(CandidateBatch.empty(), true)));
+            when(naverLocalSeedSource.fetch(anyString(), any(), any(), any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    modifierCalls.incrementAndGet();
+                    return Mono.<CandidateBatch>never()
+                        .doOnCancel(modifierCancelled::incrementAndGet);
+                });
+
+            stage.retrieve("경주", plan(day(1, SlotType.CAFE)), COUPLE,
+                CourseDeadline.startingNow(Duration.ofMillis(200)));
+
+            assertThat(modifierCalls).as("연인 키워드 → CAFE 수식어 2개").hasValue(2);
+            assertThat(modifierCancelled).hasValue(2);
         }
     }
 
@@ -637,8 +685,8 @@ class CandidateRetrievalStageTest {
         @DisplayName("지오코딩 결과를 단계별로 센다 — fallback 이 잦으면 Planner anchor 문제다")
         void countsGeocodeOutcome() {
             when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-                .thenReturn(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON,
-                    GeocodeOutcome.FALLBACK_AREA));
+                .thenReturn(Mono.just(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON,
+                    GeocodeOutcome.FALLBACK_AREA)));
             naverReturns();
 
             stage.retrieve("경주", plan(day(1, SlotType.MEAL)), List.of(),
@@ -653,7 +701,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverBase(CandidateBatch.failed(ApiFailureCause.QUOTA_EXCEEDED), false);
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)), List.of(),
                 CourseDeadline.unbounded());
@@ -668,7 +716,7 @@ class CandidateRetrievalStageTest {
         @DisplayName("좌표를 못 얻어 부르지 못한 TourAPI 는 skipped 다 — empty 가 아니다")
         void countsSkippedWhenGeocodeFails() {
             when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
-                .thenReturn(GeocodeResult.failed());
+                .thenReturn(Mono.just(GeocodeResult.failed()));
             naverReturns();
 
             stage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)), List.of(),
@@ -699,7 +747,7 @@ class CandidateRetrievalStageTest {
             geocodeSucceeds();
             naverReturns();
             when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
-                .thenReturn(CandidateBatch.empty());
+                .thenReturn(Mono.just(CandidateBatch.empty()));
 
             stage.retrieve("경주", plan(day(1, SlotType.EXPERIENCE, SlotType.ATTRACTION)),
                 List.of(), CourseDeadline.unbounded());

@@ -256,8 +256,7 @@ class AgentProbeTest {
             "https://apis.data.go.kr/B551011/KorService2"), tourKey);
 
         return new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
-            new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient), metrics,
-            Runnable::run);
+            new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient), metrics);
     }
 
     /**
