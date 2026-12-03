@@ -70,9 +70,10 @@ import reactor.core.scheduler.Schedulers;
  * 그대로</b> 돌리고, 네이버 클라이언트와 시더를 상속해 지나가는 호출만 기록한다. 재구성하면 운영
  * 코드가 바뀔 때 감사가 다른 질의를 재게 된다.
  *
- * <p><b>실행기는 동기({@code Runnable::run})다.</b> 운영과 다른 지점이지만 여기서 재는 것은 지연이
- * 아니라 질의별 결과라 영향이 없고, 오히려 두 가지를 위해 필요하다 — ① 순차라서 429 가 섞이지 않고
- * ② 시더 호출마다 탈락 지표 증분을 그 호출에 귀속할 수 있다.
+ * <p><b>시더 호출은 한 번에 하나씩 돈다.</b> 후보 공급은 논블로킹이라 운영에서는 시더 호출이 동시에
+ * 떠 있지만, 감사({@code AuditingSeedSource.audit})를 직렬화해 순차로 만든다. 운영과 다른 지점이지만
+ * 여기서 재는 것은 지연이 아니라 질의별 결과라 영향이 없고, 오히려 두 가지를 위해 필요하다 — ① 순차라서
+ * 429 가 섞이지 않고 ② 시더 호출마다 탈락 지표 증분을 그 호출에 귀속할 수 있다.
  *
  * <h2>판정 기준 — 결과를 보기 전에 못 박는다</h2>
  * <ol>
@@ -137,10 +138,17 @@ class NaverQueryAuditProbeTest {
         }
     }
 
-    /** 지나가는 HTTP 호출을 기록한다. 결과는 그대로 돌려준다. */
+    /**
+     * 지나가는 HTTP 호출을 기록한다. 결과는 그대로 돌려준다.
+     *
+     * <p><b>{@code searchMono}를 가로챈다.</b> 시더는 논블로킹 경로({@code searchMono})로 부르고, 동기
+     * {@code search}도 그 위의 {@code block()} 래퍼라 여기 한 곳이면 두 경로가 모두 잡힌다. {@code search}만
+     * 가로채면 시더 호출이 하나도 기록되지 않는다.
+     */
     private static final class RecordingNaverClient extends NaverLocalClient {
 
-        private final List<Call> calls = new ArrayList<>();
+        // 응답 콜백은 Netty 이벤트 루프에서 기록되고 읽기는 감사 스레드가 한다.
+        private final List<Call> calls = java.util.Collections.synchronizedList(new ArrayList<>());
 
         RecordingNaverClient(String id, String secret) {
             super(NaverConfig.buildNaverWebClient("https://naverapihub.apigw.ntruss.com", id,
@@ -148,20 +156,18 @@ class NaverQueryAuditProbeTest {
         }
 
         @Override
-        public NaverLocalResult search(String query, int display) {
-            NaverLocalResult result = super.search(query, display);
-            calls.add(switch (result) {
+        public Mono<NaverLocalResult> searchMono(String query, int display) {
+            return super.searchMono(query, display).doOnNext(result -> calls.add(switch (result) {
                 case NaverLocalResult.Found found -> new Call(query, "found", found.places().size());
                 case NaverLocalResult.Empty ignored -> new Call(query, "empty", 0);
                 case NaverLocalResult.Failed failed ->
                     new Call(query, "failed:" + failed.cause(), 0);
-            });
-            return result;
+            }));
         }
     }
 
     /**
-     * 시더 호출 하나를 그 호출이 낸 HTTP 호출·탈락 증분·남은 후보와 묶는다. 동기 실행기 위에서만
+     * 시더 호출 하나를 그 호출이 낸 HTTP 호출·탈락 증분·남은 후보와 묶는다. 감사가 직렬화돼 있어야만
      * 귀속이 성립한다(클래스 설명 참고).
      */
     private static final class AuditingSeedSource extends NaverLocalSeedSource {
