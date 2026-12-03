@@ -2,6 +2,7 @@ package backend.yourtrip.global.config;
 
 import backend.yourtrip.global.ai.config.AiLlmProperties;
 import backend.yourtrip.global.ai.config.AiRequestPoolProperties;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.concurrent.ThreadPoolExecutor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -180,9 +181,14 @@ public class AsyncConfig {
      * 판단 기준이다: caller-runs가 이득인지 손해인지는 그 작업이 CPU냐 I/O냐로 갈린다. 장소 API는
      * I/O라 "거부보다 느린 성공"이 낫다. 다만 요청 스레드가 I/O를 직접 수행하면 사실상 순차 실행으로
      * 퇴화하므로, "무한정 느린 성공"이 되는 것은 파이프라인 하드 데드라인이 막는다(ROADMAP 5-5).
+     *
+     * <p><b>큐 대기와 caller-runs를 잰다.</b> #229에서 후보 공급이 예산 안에 끝나지 못한 원인이 이 풀의
+     * 포화인지 가르지 못했다. 그래서 정책은 그대로 두고 시간만 재는 래퍼를 씌운다
+     * ({@link PlaceTaskInstrumentation}).
      */
     @Bean(name = "placeGroundingExecutor")
-    public ThreadPoolTaskExecutor placeGroundingExecutor() {
+    public ThreadPoolTaskExecutor placeGroundingExecutor(MeterRegistry meterRegistry) {
+        PlaceTaskInstrumentation instrumentation = new PlaceTaskInstrumentation(meterRegistry);
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         // 요청 하나가 장소 API 호출 수십 건으로 fan-out된다(후보 공급 ~30 + 검증 ~15). 입장 제한이 없어
         // 동시 요청이 늘 수 있으므로 core = max 로 16 을 처음부터 둔다 — ThreadPoolExecutor 는 큐 200 이 다
@@ -190,7 +196,8 @@ public class AsyncConfig {
         executor.setCorePoolSize(16);
         executor.setMaxPoolSize(16);
         executor.setQueueCapacity(200);
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setTaskDecorator(instrumentation.decorator());
+        executor.setRejectedExecutionHandler(instrumentation.callerRunsPolicy());
         executor.setThreadNamePrefix("place-grounding-");
         executor.initialize();
         return executor;

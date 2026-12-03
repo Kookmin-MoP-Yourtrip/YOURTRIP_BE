@@ -191,7 +191,7 @@ class AiCourseLatencyBaselineTest {
         // 운영 배선을 그대로 쓴다 — PipelineBenchmarkWiring javadoc "실행기는 운영 것을 쓴다" 참고.
         AsyncConfig asyncConfig = new AsyncConfig();
         ThreadPoolTaskExecutor agentExecutor = AsyncConfig.agentExecutorFor(LIMITS.maxConcurrentCalls());
-        ThreadPoolTaskExecutor groundingExecutor = asyncConfig.placeGroundingExecutor();
+        ThreadPoolTaskExecutor groundingExecutor = asyncConfig.placeGroundingExecutor(registry);
         AiCoursePipeline pipeline = PipelineBenchmarkWiring.pipeline(registry, kakaoClient,
             agentExecutor, groundingExecutor,
             new PipelineBenchmarkWiring.ApiKeys(openAiKey, naverId, naverSecret, tourKey), LIMITS);
