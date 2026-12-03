@@ -11,6 +11,11 @@ aggregate-bulkhead.py 와 따로 두는 이유:
   --poll     회차 디렉터리의 metrics.prom(poll-metrics.sh 형식: '# ts=<epoch>' 뒤에 Prometheus 텍스트)
   --journal  회차 디렉터리의 app.log
 지표가 없는 옛 JAR(#229 arm R)에 돌리면 새 지표 칸은 '-' 로 나온다 — 집계기 검증과 R과의 대조에 쓴다.
+
+JAR 세대에 따라 ①·②를 읽는 지표가 다르다(설계 문서 3-1절). 스크립트가 지표 존재로 알아서 가른다.
+  - pool        : 장소 API 풀 시절(기준선 4cff651). ai.place.task.* 로 ①·②를 본다
+  - nonblocking : 논블로킹 전환 뒤. 풀이 없으므로 ①은 커넥션 풀 지표로 보고 ②는 해당 없음이다
+  - legacy      : 둘 다 없는 옛 JAR(#229 arm R)
 """
 import argparse
 import json
@@ -24,6 +29,11 @@ LATE_START_MS = 5_000          # ④ 후보 공급 진입 잔여 예산이 이�
 POOL_QUEUE_P95_SEC = 1.0       # ① 장소 풀 큐 대기 p95 가 이 이상이면 '풀 포화'
 THROTTLE_SHARE = 0.20          # ② 제한기 대기 합 / 풀 작업 실행 합이 이 이상이면 '제한기 대기가 풀을 점유'
 NAVER_RATE_CEILING = 24.0      # ③ 최대 1분 평균 호출률(건/초)이 이 이상이면 '한도에 붙었다'(상한 25의 95%)
+# ① 전환 뒤: 커넥션을 기다린 최대 시간이 이 이상이면 '동시 호출 포화'. 풀 시절 큐 대기 p95 기준과 같은 값이다.
+# Reactor Netty 의 대기 타이머는 히스토그램이 없어(summary, 버킷 없음) p95 를 낼 수 없으므로 최대로 본다 —
+# 더 민감한 쪽이라, 이 기준으로 거짓이면 p95 기준으로도 거짓이다.
+CONN_PENDING_MAX_SEC = 1.0
+PROVIDERS = ('kakao', 'naver', 'tour')
 
 LINE_RE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+(\S+)')
 LABEL_RE = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
@@ -34,6 +44,12 @@ DIAG_RE = re.compile(r'후보 공급 진단: 진입 잔여 예산 (\d+)ms, 지�
 ENTRY_EXPIRED = '후보 공급 진입 전에 예산이 소진됐다'
 TIMEOUT_504 = '전 day 의 장소가 0개이고 예산도 소진됐다'
 PLANNER_FALLBACK = 'Planner 가 실패해 결정론적 기본 플랜으로 진행한다'
+# 전송 실패(TRANSPORT_ERROR) 로그. 커넥션 획득 실패도 여기로 오지만 그 몫은 지표(status=ERROR)로 따로 센다.
+TRANSPORT_LOGS = {
+    'kakao': 'Kakao search API request failed',
+    'naver': '네이버 지역검색 호출 실패:',
+    'tour': 'TourAPI 전송 실패',
+}
 
 PREFIXES = (
     'ai_place_task_',
@@ -42,8 +58,11 @@ PREFIXES = (
     'naver_local_throttle_wait_seconds',
     'executor_queued_tasks',
     'executor_active_threads',
+    'reactor_netty_connection_provider_',
 )
 GAUGES = ('executor_queued_tasks', 'executor_active_threads')
+CONN = 'reactor_netty_connection_provider_'
+CONN_GAUGES = (CONN + 'pending_connections', CONN + 'active_connections')
 
 
 def labels_of(raw):
@@ -63,8 +82,13 @@ def read_poll(path):
     snapshots = 0
     ts = None
 
+    conn_sum = defaultdict(float)
+
     def close():
         nonlocal first, last, snapshots
+        for key, v in conn_sum.items():
+            gauge_max[key] = max(gauge_max.get(key, 0.0), v)
+        conn_sum.clear()
         if current:
             snapshots += 1
             if first is None:
@@ -98,6 +122,10 @@ def read_poll(path):
                 window_max[key] = max(window_max[key], v)
             if name in GAUGES and labels_of(raw).get('name') == 'placeGroundingExecutor':
                 gauge_max[name] = max(gauge_max[name], v)
+            if name in CONN_GAUGES:
+                # 같은 provider 라도 원격 주소별로 줄이 갈린다. 스냅샷 안에서 provider별로 합친 뒤
+                # close() 에서 회차 최댓값을 갱신한다.
+                conn_sum[(name, labels_of(raw).get('name'))] += v
     close()
     if last is not None:
         last.update(window_max)
@@ -163,6 +191,28 @@ def quantile(first, last, base, q, pred=lambda l: True):
     return prev_bound
 
 
+def conn_pool(first, last, gauge_max):
+    """provider별 커넥션 풀 — 전환 뒤 ①의 신호. 대기 타이머는 커넥션을 실제로 기다린 획득만 센다."""
+    pools = {}
+    for provider in PROVIDERS:
+        is_provider = lambda l, p=provider: l.get('name') == p  # noqa: E731
+        status = lambda st, p=provider: (lambda l: l.get('name') == p and l.get('status') == st)  # noqa: E731
+        base = CONN + 'pending_connections_time_seconds'
+        waits = delta(first, last, base + '_count', status('SUCCESS'))
+        if waits is None and (CONN + 'pending_connections', provider) not in gauge_max:
+            continue
+        pools[provider] = {
+            'pendingMax': gauge_max.get((CONN + 'pending_connections', provider)),
+            'activeMax': gauge_max.get((CONN + 'active_connections', provider)),
+            'maxConnections': peak_max(last, CONN + 'max_connections', is_provider),
+            'waits': waits,
+            'waitSumSec': delta(first, last, base + '_sum', status('SUCCESS')),
+            'waitMaxSec': peak_max(last, base + '_max', status('SUCCESS')),
+            'acquireFailures': delta(first, last, base + '_count', status('ERROR')),
+        }
+    return pools
+
+
 def summarize_metrics(path):
     first, last, gauge_max, snapshots, naver_peak_rate = read_poll(path)
     is_stage = lambda s: (lambda l: l.get('stage') == s)  # noqa: E731
@@ -194,6 +244,7 @@ def summarize_metrics(path):
         'naverThrottleAcquired': timer('naver_local_throttle_wait_seconds', is_result('acquired')),
         'naverThrottleRejected': timer('naver_local_throttle_wait_seconds', is_result('rejected')),
         'naverPeakRatePerSec': naver_peak_rate,
+        'connPool': conn_pool(first, last, gauge_max),
     }
 
 
@@ -204,6 +255,7 @@ def read_journal(path):
     후보 공급 기록(진단 줄 또는 진입 전 소진 경고)이 그 요청의 것이다.
     """
     diag_all, timeouts = [], []
+    transport = defaultdict(int)
     last_candidate = {}
     planner_fallback = {}
     with open(path, encoding='utf-8', errors='replace') as f:
@@ -212,6 +264,9 @@ def read_journal(path):
             if not m:
                 continue
             ts, thread, msg = m.groups()
+            for provider, marker in TRANSPORT_LOGS.items():
+                if marker in msg:
+                    transport[provider] += 1
             if PLANNER_FALLBACK in msg:
                 planner_fallback[thread] = True
             d = DIAG_RE.search(msg)
@@ -228,7 +283,7 @@ def read_journal(path):
                                           'plannerFallback': planner_fallback.pop(thread, False)}
             elif TIMEOUT_504 in msg:
                 timeouts.append(last_candidate.pop(thread, {'ts': ts, 'thread': thread, 'unmatched': True}))
-    return diag_all, timeouts
+    return diag_all, timeouts, dict(transport)
 
 
 def classify(rec):
@@ -253,8 +308,26 @@ def median(values):
     return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
 
 
+def generation(metrics):
+    """JAR 세대. ①·②를 어느 지표로 읽을지가 여기서 갈린다(모듈 설명 참고)."""
+    if metrics['placeQueueWait']['count'] is not None:
+        return 'pool'
+    if metrics['connPool']:
+        return 'nonblocking'
+    return 'legacy'
+
+
+def conn_saturated(pools):
+    """전환 뒤 ① — 커넥션 획득이 한 번이라도 실패했거나, 커넥션을 1초 이상 기다린 호출이 있었다."""
+    if not pools:
+        return None
+    return any((p['acquireFailures'] or 0) > 0 or (p['waitMaxSec'] or 0) >= CONN_PENDING_MAX_SEC
+               for p in pools.values())
+
+
 def judge(metrics, timeouts):
     """원인 후보별 신호(설계 문서 4-1). 여러 개가 동시에 참일 수 있다."""
+    gen = generation(metrics)
     qw = metrics['placeQueueWait']
     cr = metrics['placeRunCallerRuns']
     acq = metrics['naverThrottleAcquired']
@@ -264,11 +337,18 @@ def judge(metrics, timeouts):
     if acq['sumSec'] is not None and pooled['sumSec'] and cr['sumSec'] is not None:
         share = acq['sumSec'] / (pooled['sumSec'] + cr['sumSec'])
     late = sum(1 for t in timeouts if classify(t) == 'late_start')
+    if gen == 'nonblocking':
+        # 대기가 스레드를 쥐지 않으므로 "풀을 점유했는가"라는 질문 자체가 없다.
+        saturated, occupies = conn_saturated(metrics['connPool']), 'n/a'
+    else:
+        saturated = None if qw['count'] is None else bool(
+            (qw['p95Sec'] or 0) >= POOL_QUEUE_P95_SEC or (cr['count'] or 0) > 0)
+        occupies = None if share is None else share >= THROTTLE_SHARE
     return {
-        'poolSaturated': None if qw['count'] is None else bool(
-            (qw['p95Sec'] or 0) >= POOL_QUEUE_P95_SEC or (cr['count'] or 0) > 0),
+        'generation': gen,
+        'poolSaturated': saturated,
         'throttleShare': share,
-        'throttleOccupiesPool': None if share is None else share >= THROTTLE_SHARE,
+        'throttleOccupiesPool': occupies,
         'naverLimitHit': None if rej['count'] is None else bool(
             (rej['count'] or 0) > 0 or (metrics['naverPeakRatePerSec'] or 0) >= NAVER_RATE_CEILING),
         'lateStartIn504': f'{late}/{len(timeouts)}' if timeouts else '0/0',
@@ -289,18 +369,24 @@ def fmt_n(v):
     return '-' if v is None else f'{v:.0f}'
 
 
-def print_report(label, m, diag_all, timeouts, verdict):
-    print(f'== {label} 후보 공급 진단 (스냅샷 {m["snapshots"]})')
+def print_report(label, m, diag_all, timeouts, transport, verdict):
+    print(f'== {label} 후보 공급 진단 (스냅샷 {m["snapshots"]}, 세대 {verdict["generation"]})')
     er, rd = m['retrievalEntryRemaining'], m['retrievalDuration']
     print(f'단계: Planner p50 {fmt_sec(m["plannerDuration"]["p50Sec"])} p95 {fmt_sec(m["plannerDuration"]["p95Sec"])} · '
           f'후보 공급 p50 {fmt_sec(rd["p50Sec"])} p95 {fmt_sec(rd["p95Sec"])} 최대 {fmt_sec(rd["maxSec"])}')
     print(f'④ 후보 공급 진입 잔여 예산: {fmt_n(er["count"])}건 p50 {fmt_sec(er["p50Sec"])} '
           f'p95 {fmt_sec(er["p95Sec"])} · Curator 진입 잔여 p50 {fmt_sec(m["curatorEntryRemaining"]["p50Sec"])}')
     qw, pr, cr = m['placeQueueWait'], m['placeRunPooled'], m['placeRunCallerRuns']
-    print(f'① 장소 풀: 큐 대기 {fmt_n(qw["count"])}건 p50 {fmt_sec(qw["p50Sec"])} p95 {fmt_sec(qw["p95Sec"])} '
-          f'최대 {fmt_sec(qw["maxSec"])} · 큐 최대 {fmt_n(m["placeQueuedMax"])} · 활성 최대 {fmt_n(m["placeActiveMax"])}')
-    print(f'   caller-runs {fmt_n(cr["count"])}건 합 {fmt_sec(cr["sumSec"], "s")} · '
-          f'풀 실행 {fmt_n(pr["count"])}건 p50 {fmt_sec(pr["p50Sec"])} p95 {fmt_sec(pr["p95Sec"])} 합 {fmt_sec(pr["sumSec"], "s")}')
+    for provider, p in m['connPool'].items():
+        print(f'① 커넥션 풀 {provider}: 대기 중 최대 {fmt_n(p["pendingMax"])} · 활성 최대 {fmt_n(p["activeMax"])}'
+              f'/{fmt_n(p["maxConnections"])} · 기다린 획득 {fmt_n(p["waits"])}건 합 {fmt_sec(p["waitSumSec"], "s")} '
+              f'최대 {fmt_sec(p["waitMaxSec"])} · 획득 실패 {fmt_n(p["acquireFailures"])}건 · '
+              f'전송 실패 로그 {transport.get(provider, 0)}건')
+    if verdict['generation'] != 'nonblocking':  # 전환 뒤에는 장소 풀이 없어 전부 '-' 다
+        print(f'① 장소 풀: 큐 대기 {fmt_n(qw["count"])}건 p50 {fmt_sec(qw["p50Sec"])} p95 {fmt_sec(qw["p95Sec"])} '
+              f'최대 {fmt_sec(qw["maxSec"])} · 큐 최대 {fmt_n(m["placeQueuedMax"])} · 활성 최대 {fmt_n(m["placeActiveMax"])}')
+        print(f'   caller-runs {fmt_n(cr["count"])}건 합 {fmt_sec(cr["sumSec"], "s")} · '
+              f'풀 실행 {fmt_n(pr["count"])}건 p50 {fmt_sec(pr["p50Sec"])} p95 {fmt_sec(pr["p95Sec"])} 합 {fmt_sec(pr["sumSec"], "s")}')
     acq, rej = m['naverThrottleAcquired'], m['naverThrottleRejected']
     share = verdict['throttleShare']
     print(f'②③ 네이버 제한기: 통과 {fmt_n(acq["count"])}건 대기 합 {fmt_sec(acq["sumSec"], "s")} '
@@ -339,12 +425,13 @@ def main():
     sys.stdout.reconfigure(encoding='utf-8')
 
     metrics = summarize_metrics(args.poll)
-    diag_all, timeouts = read_journal(args.journal)
+    diag_all, timeouts, transport = read_journal(args.journal)
     verdict = judge(metrics, timeouts)
-    print_report(args.label, metrics, diag_all, timeouts, verdict)
+    print_report(args.label, metrics, diag_all, timeouts, transport, verdict)
     if args.out_json:
         with open(args.out_json, 'w', encoding='utf-8') as f:
-            json.dump({'label': args.label, 'metrics': metrics, 'diagnosis': diag_all,
+            json.dump({'label': args.label, 'metrics': metrics, 'transportFailures': transport,
+                       'diagnosis': diag_all,
                        'timeouts': [dict(t, cause=classify(t)) for t in timeouts], 'verdict': verdict},
                       f, ensure_ascii=False, indent=2, default=lambda v: None)
 
