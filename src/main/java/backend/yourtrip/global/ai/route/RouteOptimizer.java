@@ -130,7 +130,7 @@ public class RouteOptimizer {
      * <p>임계값 7의 근거를 남기려면 {@code n=8,9}의 소요시간을 실측해야 하는데, 공개 진입점은
      * 그 구간에서 탐색을 하지 않는다. 임계값을 공개 파라미터로 노출하면 테스트 때문에 정식
      * 기능이 하나 늘어나므로 package-private 으로 둔다. 이 저장소에는 같은 목적의 이음매가
-     * 이미 둘 있다({@code LlmRetryExecutor.Sleeper}, {@code OpenAiLlmClient}의 테스트 생성자).
+     * 이미 둘 있다({@code LlmRetryExecutor}의 타이머 스케줄러, {@code OpenAiLlmClient}의 테스트 생성자).
      */
     RoutedDay optimize(RouteRequest request, int maxBruteForcePlaces) {
         return optimize(request, maxBruteForcePlaces, MEAL_PENALTY_PER_MIN);

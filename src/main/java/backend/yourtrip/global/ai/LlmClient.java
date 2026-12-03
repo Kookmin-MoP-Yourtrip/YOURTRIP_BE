@@ -1,7 +1,6 @@
 package backend.yourtrip.global.ai;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 
 /**
  * LLM 호출의 벤더 중립 포트.
@@ -38,12 +37,14 @@ public interface LlmClient {
     <T> T generate(LlmCall<T> call);
 
     /**
-     * {@link #generate(LlmCall)}를 주어진 executor에서 수행한다.
+     * 호출을 시작하고 결과 future를 돌려준다. <b>어떤 스레드도 점유하지 않는다</b> — 슬롯 대기·응답 대기·백오프가
+     * 모두 스레드 없이 일어나므로, 호출 수와 스레드 수가 무관하다.
      *
-     * <p>executor를 인자로 받는 이유는 <b>벌크헤드 분리를 호출자가 결정하게 하기 위해서</b>다.
-     * LLM은 3~10초짜리 소수 호출이고 장소 API는 0.15~0.3초짜리 다수 호출이라 최적 풀 크기가
-     * 다르며, 어느 풀에서 돌릴지는 파이프라인의 판단이지 어댑터의 판단이 아니다.
-     * 실제 {@code aiAgentExecutor} 빈은 5단계에서 생긴다.
+     * <p>돌려준 future를 {@code cancel}하면 호출이 그 시점에 있는 자리에서 멈춘다(슬롯 대기열에서 빠지고, 보낸
+     * 요청은 연결이 닫히고, 백오프 타이머는 해제된다). 취소는 <b>반환된 future 그대로</b> 해야 한다 —
+     * {@code thenApply} 같은 파생 future를 취소하면 호출은 계속 돈다.
+     *
+     * <p>실패는 예외를 던지는 대신 <b>실패한 future</b>로 돌려준다. 예외 계층은 {@link #generate}와 같다.
      */
-    <T> CompletableFuture<T> generateAsync(LlmCall<T> call, Executor executor);
+    <T> CompletableFuture<T> generateAsync(LlmCall<T> call);
 }

@@ -19,7 +19,6 @@ import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.Locale;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import org.springframework.stereotype.Component;
 
@@ -184,8 +183,12 @@ public class AiCourseMetrics {
     /** {@code llm.timeout-ms} 안에 슬롯을 얻지 못해 호출을 시작조차 못 했다. */
     public static final String PERMIT_TIMEOUT = "timeout";
 
-    /** 대기 중 인터럽트됐다. 용량 신호가 아니므로 {@link #PERMIT_TIMEOUT}과 섞지 않는다. */
-    public static final String PERMIT_INTERRUPTED = "interrupted";
+    /**
+     * 대기 중 호출자가 취소했다. 용량 신호가 아니므로 {@link #PERMIT_TIMEOUT}과 섞지 않는다.
+     * 종전에는 {@code interrupted}였다 — 스레드를 인터럽트해서 깨우던 시절의 이름이라, 취소가 구독 취소로
+     * 바뀌면서 이름도 바꿨다.
+     */
+    public static final String PERMIT_CANCELLED = "cancelled";
 
     /**
      * <b>응답 하나가 쓴 토큰 수</b> (이슈 #174).
@@ -250,8 +253,7 @@ public class AiCourseMetrics {
     public static final String LLM_PERMITS_IN_USE = "ai.llm.permits.in_use";
 
     /**
-     * 슬롯을 기다리는 스레드 수. {@link java.util.concurrent.Semaphore#getQueueLength()}는
-     * javadoc상 근사값이지만 모니터링 용도로는 충분하다.
+     * 슬롯을 기다리는 호출 수. 스레드가 아니라 {@link AsyncPermitGate}의 대기열에 선 호출의 수다.
      */
     public static final String LLM_PERMITS_WAITING = "ai.llm.permits.waiting";
 
@@ -380,7 +382,7 @@ public class AiCourseMetrics {
      * LLM 호출 1건의 상한. HTTP 시도 1회의 상한({@code llm.timeout-ms}, 20초) 위에 재시도·백오프가
      * 겹치는 경우를 보고 여유를 뒀다.
      *
-     * <p><b>세마포어 대기는 이 값에 들어가지 않는다</b> — {@code ai.llm.call}은 슬롯을 얻은 뒤부터
+     * <p><b>슬롯 대기는 이 값에 들어가지 않는다</b> — {@code ai.llm.call}은 슬롯을 얻은 뒤부터
      * 잰다. 대기는 {@link #LLM_PERMIT_WAIT}가 따로 잰다(이슈 #173에서 이 주석의 옛 서술을 정정했다).
      */
     private static final Duration LLM_LATENCY_MAX = Duration.ofSeconds(45);
@@ -548,7 +550,7 @@ public class AiCourseMetrics {
      */
     public void registerLlmPermitSeries(Collection<String> agents) {
         for (String agent : agents) {
-            for (String result : new String[]{PERMIT_ACQUIRED, PERMIT_TIMEOUT, PERMIT_INTERRUPTED}) {
+            for (String result : new String[]{PERMIT_ACQUIRED, PERMIT_TIMEOUT, PERMIT_CANCELLED}) {
                 permitWaitTimer(agent, result);
             }
         }
@@ -637,13 +639,13 @@ public class AiCourseMetrics {
     /**
      * 슬롯 게이트의 현재 상태를 게이지로 연결한다 (이슈 #173).
      *
-     * <p>Micrometer 게이지는 대상을 약한 참조로 쥔다 — 세마포어는 어댑터가 필드로 쥐고 있어
+     * <p>Micrometer 게이지는 대상을 약한 참조로 쥔다 — 게이트는 어댑터가 필드로 쥐고 있어
      * 수거되지 않는다.
      */
-    public void bindLlmPermitGauges(Semaphore gate, int maxPermits) {
-        Gauge.builder(LLM_PERMITS_IN_USE, gate, g -> maxPermits - g.availablePermits())
+    public void bindLlmPermitGauges(AsyncPermitGate gate) {
+        Gauge.builder(LLM_PERMITS_IN_USE, gate, AsyncPermitGate::inUse)
             .register(registry);
-        Gauge.builder(LLM_PERMITS_WAITING, gate, Semaphore::getQueueLength)
+        Gauge.builder(LLM_PERMITS_WAITING, gate, AsyncPermitGate::waiting)
             .register(registry);
     }
 

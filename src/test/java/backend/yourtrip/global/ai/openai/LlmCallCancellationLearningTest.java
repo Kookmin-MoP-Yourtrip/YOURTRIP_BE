@@ -20,8 +20,6 @@ import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -58,8 +56,8 @@ class LlmCallCancellationLearningTest {
     private SimpleMeterRegistry registry;
 
     /**
-     * 마지막으로 만든 클라이언트를 붙잡아 둔다. Micrometer 게이지는 상태 객체(세마포어)를 <b>약한
-     * 참조</b>로 들고 있어, 테스트 본문이 클라이언트를 더 쓰지 않으면 호출이 끝난 뒤 GC 가 세마포어를
+     * 마지막으로 만든 클라이언트를 붙잡아 둔다. Micrometer 게이지는 상태 객체(허가 게이트)를 <b>약한
+     * 참조</b>로 들고 있어, 테스트 본문이 클라이언트를 더 쓰지 않으면 호출이 끝난 뒤 GC 가 게이트를
      * 거둬 게이지가 NaN 이 된다 — Q1 이 첫 실행에서 "10초 안에 0 이 되지 않았다"로 실패한 원인으로
      * 본다. 운영에서는 클라이언트가 싱글턴 빈이라 해당 없다.
      */
@@ -93,51 +91,72 @@ class LlmCallCancellationLearningTest {
     }
 
     @Test
-    @DisplayName("Q1. generateAsync 의 future 를 cancel(true) 하면 호출이 즉시 중단되고 슬롯이 돌아와 cancelled 로 기록된다")
+    @DisplayName("Q1. generateAsync 의 future 를 cancel 하면 스레드 인터럽트 없이 호출이 즉시 중단되고 슬롯이 돌아와 cancelled 로 기록된다")
     void cancellingFutureStopsTheCall() throws Exception {
         stubSlowSuccess();
         OpenAiLlmClient client = client(1, 10_000, new Retry(1, 1, 0.01, 0.02, 0.0));
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            CompletableFuture<Plan> future = client.generateAsync(call(), executor);
-            awaitInUse(1);
-            Thread.sleep(CANCEL_AFTER_MS);
 
-            long cancelledAt = System.nanoTime();
-            assertThat(future.cancel(true)).isTrue();
-            long releasedMs = awaitInUse(0) - TimeUnit.NANOSECONDS.toMillis(cancelledAt);
+        CompletableFuture<Plan> future = client.generateAsync(call());
+        awaitInUse(1);
+        Thread.sleep(CANCEL_AFTER_MS);
 
-            // 예전에는 CompletableFuture 취소가 스레드를 인터럽트하지 않아 늦은 응답(3초)까지 슬롯을 쥐었다.
-            // FutureTask 다리를 둔 뒤로는 취소가 인터럽트로 이어져 슬롯이 즉시 돌아온다.
-            assertThat(releasedMs)
-                .as("cancel(true) 뒤 슬롯이 빌 때까지 — 늦은 응답(%dms)을 기다리지 않아야 한다", SLOW_MS)
-                // 인터럽트 전파에 환경에 따라 1초 안팎이 걸린 적이 있어 느슨하게 둔다. 취소가 안 먹히면
-                // 남은 응답 시간(SLOW_MS - CANCEL_AFTER_MS ≈ 2.7초)이 걸리므로 구분은 충분하다.
-                .isLessThan(SLOW_MS - CANCEL_AFTER_MS - 500);
-            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-            while (llmCalls(AiCourseMetrics.LLM_OUTCOME_CANCELLED) == 0 && System.nanoTime() < limit) {
-                Thread.sleep(10);
-            }
-            assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_CANCELLED)).isEqualTo(1);
-            assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_SUCCESS)).isZero();
-            assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_TRANSPORT_ERROR)).isZero();
-        } finally {
-            executor.shutdownNow();
+        long cancelledAt = System.nanoTime();
+        assertThat(future.cancel(true)).isTrue();
+        long releasedMs = awaitInUse(0) - TimeUnit.NANOSECONDS.toMillis(cancelledAt);
+
+        // 이 호출은 어떤 스레드도 쥐고 있지 않다 — 슬롯 대기·HTTP 응답 대기가 모두 사슬 위에 있고, 취소가 사슬을
+        // 거슬러 올라가 소켓을 닫고 슬롯을 돌려준다. 취소가 안 먹히면 남은 응답 시간(≈2.7초)이 걸린다.
+        assertThat(releasedMs)
+            .as("cancel 뒤 슬롯이 빌 때까지 — 늦은 응답(%dms)을 기다리지 않아야 한다", SLOW_MS)
+            .isLessThan(PROMPT_MS);
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (llmCalls(AiCourseMetrics.LLM_OUTCOME_CANCELLED) == 0 && System.nanoTime() < limit) {
+            Thread.sleep(10);
         }
+        assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_CANCELLED)).isEqualTo(1);
+        assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_SUCCESS)).isZero();
+        assertThat(llmCalls(AiCourseMetrics.LLM_OUTCOME_TRANSPORT_ERROR)).isZero();
     }
 
     @Test
-    @DisplayName("Q1-1. 실행기가 거절하면 던지지 않고 실패한 future 로 돌려준다")
-    void rejectedSubmissionBecomesFailedFuture() {
+    @DisplayName("Q1-1. 파생 future(thenApply)를 취소하면 호출은 계속 돈다 — 취소는 원본 future 에 해야 한다")
+    void cancellingDerivedFutureDoesNotStopTheCall() throws Exception {
         stubSlowSuccess();
         OpenAiLlmClient client = client(1, 10_000, new Retry(1, 1, 0.01, 0.02, 0.0));
 
-        CompletableFuture<Plan> future = client.generateAsync(call(), task -> {
-            throw new java.util.concurrent.RejectedExecutionException("full");
-        });
+        CompletableFuture<Plan> original = client.generateAsync(call());
+        CompletableFuture<String> derived = original.thenApply(Plan::title);
+        awaitInUse(1);
+        Thread.sleep(CANCEL_AFTER_MS);
 
-        assertThat(future).isCompletedExceptionally();
-        assertThat(gauge(AiCourseMetrics.LLM_PERMITS_IN_USE)).isZero();
+        assertThat(derived.cancel(true)).isTrue();
+        Thread.sleep(CANCEL_AFTER_MS);
+
+        // 파생 future 만 끝났다. 원본은 살아 있고 슬롯도 그대로다 — CuratorAgent 가 원본 목록을 따로 쥐는 이유다.
+        assertThat(original).isNotDone();
+        assertThat(gauge(AiCourseMetrics.LLM_PERMITS_IN_USE)).isEqualTo(1);
+
+        original.cancel(true);
+        awaitInUse(0);
+    }
+
+    @Test
+    @DisplayName("Q1-2. 백오프 중에 취소하면 다음 요청이 나가지 않는다")
+    void cancellingDuringBackoffSendsNoSecondRequest() throws Exception {
+        wireMock.stubFor(post(urlPathEqualTo(PATH)).willReturn(aResponse().withStatus(503)));
+        // 백오프 5초 — 취소가 타이머를 해제하지 못하면 5초 뒤 두 번째 요청이 나간다.
+        OpenAiLlmClient client = client(1, 10_000, new Retry(3, 1, 5.0, 5.0, 0.0));
+
+        CompletableFuture<Plan> future = client.generateAsync(call());
+        awaitRequests(1);
+        Thread.sleep(CANCEL_AFTER_MS);
+        future.cancel(true);
+        awaitInUse(0);
+
+        // 백오프가 5초이므로 2초만 기다려도 "타이머가 살아 있었다면" 두 번째 요청이 나가기엔 이르다.
+        // 대신 타이머가 해제됐는지는 슬롯이 즉시 돌아왔고(위) 요청 수가 늘지 않는 것으로 본다.
+        Thread.sleep(1_000);
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo(PATH)));
     }
 
     @Test
@@ -193,16 +212,17 @@ class LlmCallCancellationLearningTest {
 
         System.out.printf("[Q2-1] 예외 체인: %s, 인터럽트 표시: %s%n", chain(thrown.get()), flag.get());
         // WebClient 를 block() 하면 Reactor 가 구독을 취소하고 InterruptedException 을 ReactiveException 으로
-        // 감싸 던진다. 종전(Spring AI·RestClient)에는 이 자리가 IOException 이었다 — 번역 형태가 바뀌었어도
-        // isRetriable 은 체인 어디에서든 InterruptedException 을 만나면 재시도 대상에서 빼므로 결과는 같다.
+        // 감싸 던진다. 종전(Spring AI·RestClient)에는 이 자리가 IOException 이었다. 이제 호출 사슬에서는
+        // 인터럽트가 오류 신호로 재시도 판정에 올라오지 않고 구독 취소로 흘러 번역 형태가 판정에 영향이 없지만,
+        // 동기 generate 가 인터럽트를 알아보고 우리 예외로 번역하는 근거라 형태를 고정해 둔다.
         assertThat(hasCause(thrown.get(), InterruptedException.class))
-            .as("번역 형태를 고정한다 — isRetriable 이 체인 순회보다 인터럽트를 먼저 걸러야 하는 이유다")
+            .as("번역 형태를 고정한다 — generate 가 이 원인을 보고 인터럽트를 알아본다")
             .isTrue();
         assertThat(flag.get()).as("인터럽트 표시가 살아 있어야 다음 백오프 sleep 이 즉시 깨진다").isTrue();
     }
 
     @Test
-    @DisplayName("Q3. 슬롯을 기다리는 스레드를 인터럽트하면 대기가 즉시 끝나고 interrupted 로 기록된다")
+    @DisplayName("Q3. 슬롯을 기다리는 스레드를 인터럽트하면 대기가 즉시 끝나고 cancelled 로 기록된다")
     void interruptingPermitWaitEndsTheWait() throws Exception {
         stubSlowSuccess();
         OpenAiLlmClient client = client(1, 10_000, new Retry(1, 1, 0.01, 0.02, 0.0));
@@ -227,14 +247,14 @@ class LlmCallCancellationLearningTest {
 
         assertThat(endedMs).isLessThan(PROMPT_MS);
         assertThat(registry.find(AiCourseMetrics.LLM_PERMIT_WAIT)
-            .tags("agent", AGENT, "result", AiCourseMetrics.PERMIT_INTERRUPTED).timer().count())
+            .tags("agent", AGENT, "result", AiCourseMetrics.PERMIT_CANCELLED).timer().count())
             .isEqualTo(1);
         System.out.printf("[Q3] 인터럽트 → %dms 에 종료, 예외 체인: %s%n", endedMs, chain(thrown.get()));
         holder.join();
     }
 
     @Test
-    @DisplayName("Q4. 재시도 백오프 중 인터럽트하면 대기가 즉시 끝나고 transport_error 로 섞여 기록된다")
+    @DisplayName("Q4. 재시도 백오프 중 인터럽트하면 대기가 즉시 끝나고 다음 요청이 나가지 않으며 cancelled 로 기록된다")
     void interruptingBackoffEndsTheSleep() throws Exception {
         wireMock.stubFor(post(urlPathEqualTo(PATH)).willReturn(aResponse().withStatus(503)));
         // 백오프 5초 — 인터럽트가 없으면 두 번째 시도까지 5초를 잔다.

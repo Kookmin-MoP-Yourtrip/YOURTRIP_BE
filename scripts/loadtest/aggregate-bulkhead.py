@@ -246,13 +246,23 @@ def server_metrics(poll_path, t0_epoch, phases):
     tomcat_known = max_threads is not None and max_threads > 0
     saturated = [t for t, v in busy if tomcat_known and v >= max_threads]
 
-    # 내부 잔여 작업 소진: 회복 관측 시작 이후 aiAgentExecutor active + queued 가 3샘플 연속 0 이 된 시점
+    # 내부 잔여 작업 소진: 회복 관측 시작 이후 내부에 남은 LLM 작업이 3샘플 연속 0 이 된 시점.
+    # LLM 호출 풀(aiAgentExecutor)이 있던 세대는 그 풀의 active + queued 를 본다. LLM 호출을 논블로킹으로 바꾼 뒤에는
+    # 풀이 없어 그 지표가 아예 안 나온다 — 없는 시계열을 0 으로 읽으면 첫 샘플에서 "소진"이 돼 조용히 0초가 나오므로,
+    # 풀이 없으면 호출이 쥔 슬롯과 슬롯 대기열(ai_llm_permits_in_use + waiting)로 갈아 읽는다(작업이 남았다는 같은 뜻이다).
+    has_ai_pool = any(l.get('name') == 'aiAgentExecutor'
+                      for _, snap in rel for (n, l_raw), _v in snap.items()
+                      if n == 'executor_active_threads' for l in [labels_of(l_raw)])
     rec = in_phase('recoveryStartMs', 'endMs')
     drained_at = None
     streak = 0
     for t, s in rec:
-        a = metric_value(s, 'executor_active_threads', is_ai_exec) or 0
-        q = metric_value(s, 'executor_queued_tasks', is_ai_exec) or 0
+        if has_ai_pool:
+            a = metric_value(s, 'executor_active_threads', is_ai_exec) or 0
+            q = metric_value(s, 'executor_queued_tasks', is_ai_exec) or 0
+        else:
+            a = metric_value(s, 'ai_llm_permits_in_use') or 0
+            q = metric_value(s, 'ai_llm_permits_waiting') or 0
         streak = streak + 1 if a + q == 0 else 0
         if streak >= 3:
             drained_at = (t - phases['recoveryStartMs']) / 1000 - 2
@@ -347,6 +357,7 @@ def server_metrics(poll_path, t0_epoch, phases):
         'tomcatBusyMaxInAi': max((v for _, v in busy), default=None),
         'tomcatSaturatedSecondsInAi': len(saturated) if tomcat_known else None,
         'tomcatFirstSaturatedSec': round((saturated[0] - phases['aiStartMs']) / 1000, 1) if saturated else None,
+        'aiAgentPoolPresent': has_ai_pool,
         'aiExecutorQueuedMaxInAi': max((v for _, v in queued), default=None),
         'aiExecutorActiveMaxInAi': max((v for _, v in active), default=None),
         'aiRequestQueuedMaxInAi': max((v for _, v in req_queued), default=None),
@@ -704,7 +715,8 @@ def print_report(r):
         s = r['server']
         print(f"Tomcat busy 최대 {fmt(s['tomcatBusyMaxInAi'])}/{fmt(s['tomcatMaxThreads'])}, "
               f"포화 {s['tomcatSaturatedSecondsInAi']}초(처음 {fmt(s['tomcatFirstSaturatedSec'], '초')}) · "
-              f"aiAgentExecutor 큐 최대 {fmt(s['aiExecutorQueuedMaxInAi'])} 활성 최대 {fmt(s['aiExecutorActiveMaxInAi'])} · "
+              + (f"aiAgentExecutor 큐 최대 {fmt(s['aiExecutorQueuedMaxInAi'])} 활성 최대 {fmt(s['aiExecutorActiveMaxInAi'])} · "
+                 if s.get('aiAgentPoolPresent') else "aiAgentExecutor 없음(LLM 논블로킹 세대) · ") +
               f"내부 잔여 소진 {fmt(s['internalDrainSec'], '초')} · CPU 1분 최대 "
               f"{'-' if s['cpu1mMaxInAi'] is None else format(s['cpu1mMaxInAi'], '.0%')} · "
               f"수집 공백 최대 {fmt(s['longestScrapeGapSec'], '초')}")

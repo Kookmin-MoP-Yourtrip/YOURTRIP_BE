@@ -20,7 +20,6 @@ import java.time.Duration;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -40,7 +39,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @DisplayName("PlannerAgent (ROADMAP 6-2)")
 class PlannerAgentTest {
 
-    private static final Executor DIRECT = Runnable::run;
 
     @Mock
     private LlmClient llmClient;
@@ -49,7 +47,7 @@ class PlannerAgentTest {
 
     @BeforeEach
     void setUp() {
-        agent = new PlannerAgent(llmClient, new PromptLoader(), DIRECT);
+        agent = new PlannerAgent(llmClient, new PromptLoader());
     }
 
     @Nested
@@ -143,13 +141,13 @@ class PlannerAgentTest {
 
             assertThatThrownBy(() -> agent.plan("경주", 1, List.of(), expired))
                 .isInstanceOf(LlmTransportException.class);
-            then(llmClient).should(never()).generateAsync(any(), any());
+            then(llmClient).should(never()).generateAsync(any());
         }
 
         @Test
         @DisplayName("LLM 실패를 삼키지 않는다 — 기본 플랜으로 degrade 할지는 파이프라인이 정한다")
         void propagatesLlmFailure() {
-            given(llmClient.generateAsync(any(), any())).willReturn(
+            given(llmClient.generateAsync(any())).willReturn(
                 CompletableFuture.failedFuture(new LlmTransportException(
                     PlannerAgent.AGENT_NAME, 3, "429", null)));
 
@@ -164,13 +162,13 @@ class PlannerAgentTest {
 
     @SuppressWarnings("unchecked")
     private void givenResponse(PlannerResponse response) {
-        given(llmClient.generateAsync(any(), any()))
+        given(llmClient.generateAsync(any()))
             .willReturn((CompletableFuture) CompletableFuture.completedFuture(response));
     }
 
     private LlmCall<?> captureCall() {
         ArgumentCaptor<LlmCall<?>> captor = ArgumentCaptor.captor();
-        then(llmClient).should().generateAsync(captor.capture(), any());
+        then(llmClient).should().generateAsync(captor.capture());
         return captor.getValue();
     }
 

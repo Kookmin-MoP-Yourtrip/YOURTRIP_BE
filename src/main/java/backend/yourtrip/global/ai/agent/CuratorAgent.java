@@ -21,11 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -38,7 +36,7 @@ import org.springframework.stereotype.Component;
  *
  * <h2>day별 병렬 — 라운드를 가르지 않는다</h2>
  * day 수만큼 호출을 <b>전부 던지고 한 번만 기다린다</b>(5-8이 후보 공급에서 세운 패턴). 실질
- * 동시성 상한은 이 풀이 아니라 어댑터의 {@code llm.max-concurrent-calls} 세마포어가 정한다.
+ * 동시성 상한은 호출을 던지는 쪽이 아니라 어댑터의 {@code llm.max-concurrent-calls} 슬롯 게이트가 정한다.
  * Curator가 다른 day를 모르는 것은 제약이 아니라 <b>병렬 실행의 대가로 받아들인 것</b>이고,
  * 그래서 전 day 중복 제거는 프롬프트가 아니라 그라운딩의 몫이다.
  *
@@ -57,14 +55,11 @@ public class CuratorAgent {
     private final LlmClient llmClient;
     private final PromptLoader promptLoader;
     private final AiCourseMetrics metrics;
-    private final Executor aiAgentExecutor;
 
-    public CuratorAgent(LlmClient llmClient, PromptLoader promptLoader, AiCourseMetrics metrics,
-        @Qualifier("aiAgentExecutor") Executor aiAgentExecutor) {
+    public CuratorAgent(LlmClient llmClient, PromptLoader promptLoader, AiCourseMetrics metrics) {
         this.llmClient = llmClient;
         this.promptLoader = promptLoader;
         this.metrics = metrics;
-        this.aiAgentExecutor = aiAgentExecutor;
     }
 
     /**
@@ -86,11 +81,11 @@ public class CuratorAgent {
 
         String concept = plan.concept();
         String renderedKeywords = KeywordRenderer.render(keywords);
-        // 실행기에 올린 원본 future. 예산이 지나면 이쪽을 취소해야 호출이 실제로 인터럽트된다 —
+        // 호출 자체를 쥔 원본 future. 예산이 지나면 이쪽을 취소해야 호출이 실제로 멈춘다 —
         // 아래 handle 로 파생된 future 를 취소하면 원본은 계속 돈다(좀비 호출, #176).
         List<CompletableFuture<CuratorResponse>> calls = days.stream()
             .map(day -> llmClient.generateAsync(
-                buildCall(day, candidatePool, concept, renderedKeywords), aiAgentExecutor))
+                buildCall(day, candidatePool, concept, renderedKeywords)))
             .toList();
         List<CompletableFuture<CuratorResponse>> futures = new ArrayList<>(days.size());
         for (int index = 0; index < days.size(); index++) {
@@ -106,8 +101,8 @@ public class CuratorAgent {
     }
 
     /**
-     * 예산을 넘겼거나 대기가 끊긴 뒤에도 남아 있는 호출을 취소한다. 취소는 실행 중인 스레드를
-     * 인터럽트해 슬롯 대기·HTTP·백오프를 즉시 끊고, 큐에서 대기 중인 호출은 아예 실행되지 않게 한다.
+     * 예산을 넘겼거나 대기가 끊긴 뒤에도 남아 있는 호출을 취소한다. 취소는 호출이 있는 자리에서 사슬을
+     * 끊는다 — 슬롯 대기열에서 빠지고, 보낸 요청은 연결이 닫히고, 백오프 타이머는 해제된다.
      */
     private void cancelUnfinished(List<CompletableFuture<CuratorResponse>> calls) {
         int cancelled = 0;

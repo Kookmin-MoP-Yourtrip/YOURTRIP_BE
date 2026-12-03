@@ -16,11 +16,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -41,9 +39,9 @@ import org.springframework.stereotype.Component;
  * ({@link DefaultPlannerPlans})으로 degrade할지는 <b>파이프라인의 판단</b>이지 에이전트의 판단이
  * 아니다(7-3). 여기서 조용히 기본 플랜을 돌려주면 "LLM이 죽었다"는 사실이 지표에서 사라진다.
  *
- * <p><b>알려진 한계</b> — 데드라인으로 대기를 끊어도 <b>이미 떠난 LLM 호출 자체는 취소되지
- * 않는다.</b> 그 호출은 응답이 올 때까지 세마포어 permit을 계속 쥐고 있다. 요청 전체를 어떻게
- * 잘라낼지는 7-1이 파이프라인 데드라인과 함께 다룬다.
+ * <p>데드라인으로 대기를 끊을 때는 호출도 함께 취소한다 — 슬롯 대기열에서 빠지고, 이미 나간 요청은
+ * 연결이 닫히고, 백오프 타이머는 해제된다(#176). 호출은 스레드를 쥐지 않으므로 이 에이전트가 쥐는 스레드는
+ * 기다리는 요청 스레드 하나뿐이다.
  */
 @Component
 @Slf4j
@@ -54,13 +52,10 @@ public class PlannerAgent {
 
     private final LlmClient llmClient;
     private final PromptLoader promptLoader;
-    private final Executor aiAgentExecutor;
 
-    public PlannerAgent(LlmClient llmClient, PromptLoader promptLoader,
-        @Qualifier("aiAgentExecutor") Executor aiAgentExecutor) {
+    public PlannerAgent(LlmClient llmClient, PromptLoader promptLoader) {
         this.llmClient = llmClient;
         this.promptLoader = promptLoader;
-        this.aiAgentExecutor = aiAgentExecutor;
     }
 
     public PlannerPlan plan(String location, int days, List<KeywordType> keywords,
@@ -103,7 +98,7 @@ public class PlannerAgent {
      * 있고, 그 상한만으로는 "Planner에서 이미 예산의 절반을 썼다"를 표현할 수도 없다.
      */
     private PlannerResponse await(LlmCall<PlannerResponse> call, CourseDeadline deadline) {
-        CompletableFuture<PlannerResponse> future = llmClient.generateAsync(call, aiAgentExecutor);
+        CompletableFuture<PlannerResponse> future = llmClient.generateAsync(call);
         try {
             return future.get(deadline.remainingMs(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {

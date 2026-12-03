@@ -25,7 +25,7 @@ import org.springframework.validation.annotation.Validated;
  * @param provider           어댑터 선택 키. OpenAI로 확정됐지만 {@code @ConditionalOnProperty}
  *                           구조는 유지한다 — 값을 비우면 어댑터 빈이 아예 뜨지 않으므로,
  *                           API 키 없는 환경에서 기동을 살리는 탈출구도 된다
- * @param timeoutMs          <b>호출 1건의 상한이 아니다.</b> 슬롯(세마포어) 대기 · HTTP 연결 · HTTP 응답
+ * @param timeoutMs          <b>호출 1건의 상한이 아니다.</b> 슬롯(허가 게이트) 대기 · HTTP 연결 · HTTP 응답
  *                           읽기 공백 세 곳에 각각 걸리고, 그 위에 전송·의미 재시도가 곱해진다(#189,
  *                           {@code STEP-6-budget.md} 1절). 요청 전체 상한은 {@code ai.course.budget-ms}다
  * @param maxConcurrentCalls <b>rate limit 대응의 전부다.</b> 서버 전체가 공유하는 상한이라 슬롯보다

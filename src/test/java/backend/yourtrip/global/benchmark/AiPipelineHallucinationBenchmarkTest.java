@@ -22,7 +22,6 @@ import backend.yourtrip.global.ai.pipeline.AiCourseDraft;
 import backend.yourtrip.global.ai.pipeline.AiCoursePipeline;
 import backend.yourtrip.global.ai.pipeline.AiCoursePlace;
 import backend.yourtrip.global.ai.pipeline.CourseBrief;
-import backend.yourtrip.global.config.AsyncConfig;
 import backend.yourtrip.global.benchmark.BaselineInputSet.RegionTier;
 import backend.yourtrip.global.benchmark.BaselineInputSet.RequestSpec;
 import backend.yourtrip.global.benchmark.HallucinationScoring.PlaceRow;
@@ -48,7 +47,6 @@ import java.util.TreeMap;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 /**
  * <b>멀티 에이전트 파이프라인</b> 구조의 환각률 측정 하네스 (ROADMAP 8-6).
@@ -235,11 +233,8 @@ class AiPipelineHallucinationBenchmarkTest {
         KakaoLocalClient kakaoClient = new KakaoLocalClient(
             KakaoConfig.buildKakaoWebClient("https://dapi.kakao.com", kakaoKey));
 
-        // 운영 배선을 그대로 쓴다 — PipelineBenchmarkWiring javadoc "실행기는 운영 것을 쓴다" 참고.
-        ThreadPoolTaskExecutor agentExecutor = AsyncConfig.agentExecutorFor(MAX_CONCURRENT_CALLS);
-
+        // 운영 배선을 그대로 쓴다 — PipelineBenchmarkWiring javadoc 참고.
         AiCoursePipeline pipeline = PipelineBenchmarkWiring.pipeline(registry, kakaoClient,
-            agentExecutor,
             new PipelineBenchmarkWiring.ApiKeys(openAiKey, naverId, naverSecret, tourKey),
             new PipelineBenchmarkWiring.Limits(BUDGET_MS, LLM_TIMEOUT_MS, MAX_CONCURRENT_CALLS));
         ObjectMapper draftMapper = new ObjectMapper()
@@ -273,7 +268,6 @@ class AiPipelineHallucinationBenchmarkTest {
                     scoredOf(rows));
                 report(rows, outcomes, registry, runTag);
             }
-            agentExecutor.shutdown();
         }
 
         assertThat(rows).as("측정된 장소가 하나도 없다 — 키나 네트워크를 확인하라").isNotEmpty();

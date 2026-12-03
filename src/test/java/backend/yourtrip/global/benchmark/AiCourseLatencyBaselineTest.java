@@ -21,7 +21,6 @@ import backend.yourtrip.global.ai.pipeline.CourseBrief;
 import backend.yourtrip.global.ai.pipeline.PipelineStage;
 import backend.yourtrip.global.benchmark.BaselineInputSet.RegionTier;
 import backend.yourtrip.global.benchmark.BaselineInputSet.RequestSpec;
-import backend.yourtrip.global.config.AsyncConfig;
 import backend.yourtrip.global.kakao.KakaoLocalClient;
 import backend.yourtrip.global.kakao.config.KakaoConfig;
 import io.micrometer.core.instrument.DistributionSummary;
@@ -43,7 +42,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.ToLongFunction;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 /**
  * <b>LLM 호출 경로 기준선</b> — 로드맵 2단계, 이슈 #175.
@@ -188,10 +186,8 @@ class AiCourseLatencyBaselineTest {
         KakaoLocalClient kakaoClient = new KakaoLocalClient(
             KakaoConfig.buildKakaoWebClient("https://dapi.kakao.com", kakaoKey));
 
-        // 운영 배선을 그대로 쓴다 — PipelineBenchmarkWiring javadoc "실행기는 운영 것을 쓴다" 참고.
-        ThreadPoolTaskExecutor agentExecutor = AsyncConfig.agentExecutorFor(LIMITS.maxConcurrentCalls());
+        // 운영 배선을 그대로 쓴다 — PipelineBenchmarkWiring javadoc 참고.
         AiCoursePipeline pipeline = PipelineBenchmarkWiring.pipeline(registry, kakaoClient,
-            agentExecutor,
             new PipelineBenchmarkWiring.ApiKeys(openAiKey, naverId, naverSecret, tourKey), LIMITS);
 
         System.out.printf("%n=== LLM 호출 경로 기준선: 요청 %d~%d (%d건), 여행 %d일 ===%n",
@@ -218,7 +214,6 @@ class AiCourseLatencyBaselineTest {
                 writeCsv(runTag, rows);
                 report(rows, runTag);
             }
-            agentExecutor.shutdown();
         }
 
         assertThat(rows).as("측정된 요청이 하나도 없다 — 키나 네트워크를 확인하라").isNotEmpty();

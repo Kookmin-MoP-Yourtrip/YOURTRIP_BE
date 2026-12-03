@@ -41,7 +41,7 @@ public record AICourseCreateRequest(
      *
      * <p>Curator 는 day 마다 LLM 호출을 1개씩 병렬로 내므로 일수가 곧 요청 하나의 LLM 작업 수다.
      * 상한이 없으면 30일 요청 하나가 작업 31개를 만들고, 입장 제한이 요청 수 기준이던 때(#192)는 그런 요청
-     * 몇 건만으로 {@code aiAgentExecutor}가 넘쳐 요청 스레드가 LLM 을 직접 부르는 경로가 살아났다.
+     * 몇 건만으로 LLM 호출 풀(당시 {@code aiAgentExecutor})이 넘쳐 요청 스레드가 LLM 을 직접 부르는 경로가 살아났다.
      * 값의 근거(단일 요청 지연 실측)는 {@code docs/tasks/ai-course-day-limit/README.md}.
      *
      * <p>입장 제한이 없어진 뒤에는 이 상한이 <b>요청 하나가 슬롯을 한 바퀴에 쓰는 크기</b>(5일까지 Curator 슬롯 대기 0)를

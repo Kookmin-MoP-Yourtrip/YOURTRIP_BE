@@ -8,10 +8,9 @@ import backend.yourtrip.global.ai.config.AiLlmProperties.Agent;
 import backend.yourtrip.global.ai.config.AiLlmProperties.OpenAi;
 import backend.yourtrip.global.ai.config.AiLlmProperties.Retry;
 import backend.yourtrip.global.ai.exception.LlmTransportException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import reactor.core.publisher.Mono;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -19,7 +18,7 @@ import org.junit.jupiter.api.Test;
 /**
  * {@code LlmRetryExecutor} 단위 테스트 (ROADMAP 2-4, 전송 계층).
  *
- * <p>실제로 자지 않는다 — {@code Sleeper}를 갈아끼워 대기 시간을 <b>기록만</b> 하고 넘어가므로,
+ * <p>실제로 기다리지 않는다 — 타이머 스케줄러를 갈아끼워 대기 시간을 <b>기록만</b> 하고 넘어가므로,
  * 백오프가 4초까지 늘어나는 시나리오도 밀리초 안에 끝난다.
  */
 @DisplayName("LlmRetryExecutor — 전송 계층 재시도 (ROADMAP 2-4)")
@@ -34,18 +33,18 @@ class LlmRetryExecutorTest {
         }
     }
 
-    private final List<Long> sleeps = new ArrayList<>();
+    private final InstantDelayScheduler timer = new InstantDelayScheduler();
 
     private LlmRetryExecutor executorWith(Retry retry) {
         AiLlmProperties properties = new AiLlmProperties(
             "openai", 20_000, 2, retry,
             Map.of("curator", new Agent("gpt-5.6-luna", 0.9, 4096, null)),
             new OpenAi("", "https://api.openai.com"));
-        return new LlmRetryExecutor(properties, sleeps::add);
+        return new LlmRetryExecutor(properties, timer);
     }
 
     @Nested
-    @DisplayName("재시도 루프")
+    @DisplayName("재시도 사슬")
     class RetryLoop {
 
         @Test
@@ -54,16 +53,16 @@ class LlmRetryExecutorTest {
             LlmRetryExecutor executor = executorWith(new Retry(3, 2, 0.5, 4.0, 0.0));
             AtomicInteger calls = new AtomicInteger();
 
-            String result = executor.execute(AGENT, () -> {
+            String result = executor.retrying(AGENT, Mono.fromSupplier(() -> {
                 if (calls.incrementAndGet() < 3) {
                     throw new FakeRateLimitException();
                 }
                 return "ok";
-            }, e -> e instanceof FakeRateLimitException);
+            }), e -> e instanceof FakeRateLimitException).block();
 
             assertThat(result).isEqualTo("ok");
             assertThat(calls).hasValue(3);
-            assertThat(sleeps).as("마지막 시도 뒤에는 기다리지 않는다").hasSize(2);
+            assertThat(timer.delaysMillis()).as("마지막 시도 뒤에는 기다리지 않는다").hasSize(2);
         }
 
         @Test
@@ -72,10 +71,10 @@ class LlmRetryExecutorTest {
             LlmRetryExecutor executor = executorWith(new Retry(3, 2, 0.5, 4.0, 0.0));
             AtomicInteger calls = new AtomicInteger();
 
-            assertThatThrownBy(() -> executor.execute(AGENT, () -> {
+            assertThatThrownBy(() -> executor.retrying(AGENT, Mono.fromSupplier(() -> {
                 calls.incrementAndGet();
                 throw new FakeRateLimitException();
-            }, e -> e instanceof FakeRateLimitException))
+            }), e -> e instanceof FakeRateLimitException).block())
                 .isInstanceOf(LlmTransportException.class)
                 .satisfies(thrown -> {
                     LlmTransportException e = (LlmTransportException) thrown;
@@ -94,14 +93,42 @@ class LlmRetryExecutorTest {
             AtomicInteger calls = new AtomicInteger();
 
             // 스키마가 잘못돼 400이 오는 상황: 다시 보내도 같은 결과다.
-            assertThatThrownBy(() -> executor.execute(AGENT, () -> {
+            assertThatThrownBy(() -> executor.retrying(AGENT, Mono.fromSupplier(() -> {
                 calls.incrementAndGet();
                 throw new IllegalStateException("400 invalid schema");
-            }, e -> e instanceof FakeRateLimitException))
+            }), e -> e instanceof FakeRateLimitException).block())
                 .isInstanceOf(IllegalStateException.class);
 
             assertThat(calls).as("재시도하지 않아야 한다").hasValue(1);
-            assertThat(sleeps).isEmpty();
+            assertThat(timer.delaysMillis()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("백오프는 지수로 늘어난 간격으로 요청된다 — 마지막 시도 뒤에는 요청하지 않는다")
+        void waitsWithExponentialBackoff() {
+            LlmRetryExecutor executor = executorWith(new Retry(4, 2, 0.5, 4.0, 0.0));
+
+            assertThatThrownBy(() -> executor.retrying(AGENT,
+                Mono.<String>error(new FakeRateLimitException()),
+                e -> e instanceof FakeRateLimitException).block())
+                .isInstanceOf(LlmTransportException.class);
+
+            assertThat(timer.delaysMillis()).containsExactly(500L, 1_000L, 2_000L);
+        }
+
+        @Test
+        @DisplayName("재시도할 때마다 소스를 다시 구독한다 — 한 번 구독한 결과를 되풀이하지 않는다")
+        void resubscribesSourceEachAttempt() {
+            LlmRetryExecutor executor = executorWith(new Retry(3, 2, 0.5, 4.0, 0.0));
+            AtomicInteger subscriptions = new AtomicInteger();
+
+            String result = executor.retrying(AGENT, Mono.defer(() -> {
+                int n = subscriptions.incrementAndGet();
+                return n < 3 ? Mono.<String>error(new FakeRateLimitException()) : Mono.just("ok");
+            }), e -> e instanceof FakeRateLimitException).block();
+
+            assertThat(result).isEqualTo("ok");
+            assertThat(subscriptions).hasValue(3);
         }
     }
 

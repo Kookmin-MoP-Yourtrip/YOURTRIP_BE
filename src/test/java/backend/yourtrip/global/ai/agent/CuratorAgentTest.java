@@ -29,7 +29,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -50,7 +49,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @DisplayName("CuratorAgent (ROADMAP 6-4)")
 class CuratorAgentTest {
 
-    private static final Executor DIRECT = Runnable::run;
     private static final double LAT = 35.8386877792;
     private static final double LON = 129.2104983997;
 
@@ -63,8 +61,7 @@ class CuratorAgentTest {
     @BeforeEach
     void setUp() {
         registry = new SimpleMeterRegistry();
-        agent = new CuratorAgent(llmClient, new PromptLoader(), new AiCourseMetrics(registry),
-            DIRECT);
+        agent = new CuratorAgent(llmClient, new PromptLoader(), new AiCourseMetrics(registry));
     }
 
     @Nested
@@ -74,20 +71,20 @@ class CuratorAgentTest {
         @Test
         @DisplayName("day 수만큼 호출하고 순서를 그대로 유지한다")
         void callsOncePerDay() {
-            given(llmClient.generateAsync(any(), any()))
+            given(llmClient.generateAsync(any()))
                 .willReturn(completed(response()), completed(response()));
 
             List<CuratedDay> days = agent.curate(plan(2), pool(), List.of(),
                 CourseDeadline.unbounded());
 
-            then(llmClient).should(org.mockito.Mockito.times(2)).generateAsync(any(), any());
+            then(llmClient).should(org.mockito.Mockito.times(2)).generateAsync(any());
             assertThat(days).extracting(CuratedDay::day).containsExactly(1, 2);
         }
 
         @Test
         @DisplayName("day 하나가 실패해도 그 day 만 비고 나머지는 산다")
         void oneFailingDayDoesNotKillTheRest() {
-            given(llmClient.generateAsync(any(), any())).willReturn(
+            given(llmClient.generateAsync(any())).willReturn(
                 CompletableFuture.failedFuture(
                     new LlmTransportException(CuratorAgent.AGENT_NAME, 3, "429", null)),
                 completed(response()));
@@ -109,7 +106,7 @@ class CuratorAgentTest {
         @Test
         @DisplayName("권역·테마·자리 목록·후보 목록이 user 프롬프트에 들어간다")
         void carriesDayContext() {
-            given(llmClient.generateAsync(any(), any())).willReturn(completed(response()));
+            given(llmClient.generateAsync(any())).willReturn(completed(response()));
 
             agent.curate(plan(1), pool(), List.of(KeywordType.HEALING),
                 CourseDeadline.unbounded());
@@ -133,7 +130,7 @@ class CuratorAgentTest {
         @Test
         @DisplayName("목록 범위 밖 번호를 이름으로 강등하고 사유별로 센다")
         void recordsDemotions() {
-            given(llmClient.generateAsync(any(), any())).willReturn(completed(
+            given(llmClient.generateAsync(any())).willReturn(completed(
                 new CuratorResponse(List.of(new CuratorResponse.Slot(0,
                     List.of(new CuratorResponse.Choice(9, "천마총")))))));
 
@@ -151,7 +148,7 @@ class CuratorAgentTest {
         @Test
         @DisplayName("강등이 없으면 시계열은 0으로 남는다 — 없는 것과 0은 다르다")
         void keepsZeroSeries() {
-            given(llmClient.generateAsync(any(), any())).willReturn(completed(response()));
+            given(llmClient.generateAsync(any())).willReturn(completed(response()));
 
             agent.curate(plan(1), pool(), List.of(), CourseDeadline.unbounded());
 
@@ -170,7 +167,7 @@ class CuratorAgentTest {
             List<CuratedDay> days = agent.curate(plan(2), pool(), List.of(),
                 CourseDeadline.startingNow(Duration.ZERO));
 
-            then(llmClient).should(never()).generateAsync(any(), any());
+            then(llmClient).should(never()).generateAsync(any());
             assertThat(days).hasSize(2);
             assertThat(days).allSatisfy(day -> assertThat(day.slots())
                 .allSatisfy(slot -> assertThat(slot.choices()).isEmpty()));
@@ -182,7 +179,7 @@ class CuratorAgentTest {
             List<CuratedDay> days = agent.curate(plan(0), pool(), List.of(),
                 CourseDeadline.unbounded());
 
-            then(llmClient).should(never()).generateAsync(any(), any());
+            then(llmClient).should(never()).generateAsync(any());
             assertThat(days).isEmpty();
         }
     }
@@ -195,7 +192,7 @@ class CuratorAgentTest {
         @DisplayName("예산이 지나 끝나지 않은 day 의 호출은 취소된다 — 기다림만 끊으면 좀비로 남는다")
         void unfinishedCallIsCancelledAtDeadline() {
             CompletableFuture<Object> slowDay = new CompletableFuture<>();
-            given(llmClient.generateAsync(any(), any())).willReturn(completed(response()), slowDay);
+            given(llmClient.generateAsync(any())).willReturn(completed(response()), slowDay);
 
             // 2일 요청: 1일차는 끝나고 2일차는 예산(50ms) 안에 오지 않는다
             List<CuratedDay> days = agent.curate(plan(2), pool(), List.of(),
@@ -211,7 +208,7 @@ class CuratorAgentTest {
         void rejectedCallEmptiesOnlyThatDay() {
             CompletableFuture<Object> rejected = new CompletableFuture<>();
             rejected.completeExceptionally(new java.util.concurrent.RejectedExecutionException("full"));
-            given(llmClient.generateAsync(any(), any())).willReturn(completed(response()), rejected);
+            given(llmClient.generateAsync(any())).willReturn(completed(response()), rejected);
 
             List<CuratedDay> days = agent.curate(plan(2), pool(), List.of(),
                 CourseDeadline.unbounded());
@@ -230,7 +227,7 @@ class CuratorAgentTest {
 
     private LlmCall<?> captureCall() {
         ArgumentCaptor<LlmCall<?>> captor = ArgumentCaptor.captor();
-        then(llmClient).should().generateAsync(captor.capture(), any());
+        then(llmClient).should().generateAsync(captor.capture());
         return captor.getValue();
     }
 

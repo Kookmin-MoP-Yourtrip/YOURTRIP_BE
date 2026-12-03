@@ -508,7 +508,7 @@ class CuratorOrderSensitivityProbeTest {
             new LlmResponseParser(new ObjectMapper()), new LlmRetryExecutor(properties), metrics,
             OpenAiChatTransport.create(properties.openai().baseUrl(), openAiKey,
                 properties.timeoutMs()));
-        return new CuratorAgent(llmClient, new PromptLoader(), metrics, Runnable::run);
+        return new CuratorAgent(llmClient, new PromptLoader(), metrics);
     }
 
     private static CandidateRetrievalStage retrievalStage(String naverId, String naverSecret,
