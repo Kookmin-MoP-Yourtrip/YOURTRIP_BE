@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """도착률 기반 AI 코스 생성 측정(scripts/k6/ai-course-arrival.js) 한 run을 요약한다 (이슈 #193).
 
+[현재 미적용] 입장 제한은 #228에서 제거돼 이 스크립트가 읽는 ai_course_admission* 지표가 더는 없다. 과거 측정 기록의 재현용으로만 남긴다.
+
 aggregate-ai.py 와 같은 세 출처(k6 AIREQ 로그·k6 summary·poll-metrics 스냅샷)를 읽지만, 라운드가 아니라
 "측정 구간" 하나를 본다.
 
