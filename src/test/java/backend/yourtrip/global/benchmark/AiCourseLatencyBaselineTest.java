@@ -548,7 +548,6 @@ class AiCourseLatencyBaselineTest {
         m.put(PipelineStage.CURATOR, "3.0~6.0s");
         m.put(PipelineStage.GROUNDING, "0.2~0.4s");
         m.put(PipelineStage.ROUTE, "<10ms");
-        m.put(PipelineStage.URL_ENRICH, "0.2~0.4s");
         return m;
     }
 }

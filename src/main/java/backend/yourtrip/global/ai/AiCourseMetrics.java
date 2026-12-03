@@ -8,7 +8,6 @@ import backend.yourtrip.global.ai.candidate.CandidateSourceType;
 import backend.yourtrip.global.ai.candidate.GeocodeOutcome;
 import backend.yourtrip.global.ai.grounding.GroundingOutcome;
 import backend.yourtrip.global.ai.grounding.GroundingRelaxation;
-import backend.yourtrip.global.ai.grounding.PlaceUrlOutcome;
 import backend.yourtrip.global.ai.grounding.SlotVacancyReason;
 import backend.yourtrip.global.ai.pipeline.PipelineStage;
 import backend.yourtrip.global.ai.pipeline.SlotFillOutcome;
@@ -133,9 +132,6 @@ public class AiCourseMetrics {
      * 여기 오지 않는다 — 섞으면 "얼마나 자주 위조가 일어나는가" 라는 질문에 다른 사건이 섞인다.
      */
     public static final String CANDIDATE_DEMOTED = "ai.candidate.demoted";
-
-    /** URL 을 채운 비율. {@code too_far}가 많으면 동명 업소, {@code name_mismatch}면 표기 차이 문제다. */
-    public static final String PLACE_URL = "ai.place.url";
 
     /**
      * 에이전트별 지연·실패율 (ROADMAP 5-11). 2단계에서 만든 어댑터에 붙이는 것이라 새 코드가 아니다.
@@ -441,9 +437,6 @@ public class AiCourseMetrics {
         for (GroundingRelaxation reason : GroundingRelaxation.values()) {
             groundingRelaxedCounter(reason);
         }
-        for (PlaceUrlOutcome outcome : PlaceUrlOutcome.values()) {
-            placeUrlCounter(outcome);
-        }
         for (DemotionReason reason : DemotionReason.values()) {
             demotedCounter(reason);
         }
@@ -519,12 +512,6 @@ public class AiCourseMetrics {
     public void groundingDuplicate(CandidateSourceType source, int count) {
         if (count > 0) {
             groundingDuplicateCounter(source).increment(count);
-        }
-    }
-
-    public void placeUrl(PlaceUrlOutcome outcome, int count) {
-        if (count > 0) {
-            placeUrlCounter(outcome).increment(count);
         }
     }
 
@@ -845,12 +832,6 @@ public class AiCourseMetrics {
     private Counter demotedCounter(DemotionReason reason) {
         return Counter.builder(CANDIDATE_DEMOTED)
             .tag("reason", tag(reason.name()))
-            .register(registry);
-    }
-
-    private Counter placeUrlCounter(PlaceUrlOutcome outcome) {
-        return Counter.builder(PLACE_URL)
-            .tag("result", tag(outcome.name()))
             .register(registry);
     }
 

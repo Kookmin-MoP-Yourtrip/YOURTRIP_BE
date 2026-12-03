@@ -31,7 +31,7 @@ public record NaverLocalResponse(
      *       수도 있다 — 4-4 매핑이 구분자 없는 경우를 반드시 다뤄야 한다</li>
      *   <li>{@code description}·{@code telephone}은 사실상 항상 빈 값이고, {@code link}는 네이버
      *       플레이스 URL이 아니라 업소 자체 URL(인스타그램 등)이거나 빈 값이다 — SEEDED 후보에
-     *       URL이 없다는 전제가 확인됐고, 그것이 {@code PlaceUrlEnricher}(5-10)가 필요한 이유다</li>
+     *       URL이 없다는 전제가 확인됐다</li>
      * </ul>
      */
     @JsonIgnoreProperties(ignoreUnknown = true)

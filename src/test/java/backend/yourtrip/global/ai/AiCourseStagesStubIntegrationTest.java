@@ -23,7 +23,6 @@ import backend.yourtrip.global.ai.prompt.PromptLoader;
 import backend.yourtrip.global.ai.grounding.GroundedDay;
 import backend.yourtrip.global.ai.grounding.GroundedPlace;
 import backend.yourtrip.global.ai.grounding.GroundingStage;
-import backend.yourtrip.global.ai.grounding.PlaceUrlEnricher;
 import backend.yourtrip.global.ai.config.AiCourseProperties;
 import backend.yourtrip.global.ai.pipeline.AiCourseDay;
 import backend.yourtrip.global.ai.pipeline.AiCourseDraft;
@@ -91,7 +90,6 @@ class AiCourseStagesStubIntegrationTest {
     private AiCourseMetrics metrics;
     private StubLlmClient llmClient;
     private GroundingStage groundingStage;
-    private PlaceUrlEnricher urlEnricher;
 
     @BeforeEach
     void setUp() {
@@ -112,7 +110,6 @@ class AiCourseStagesStubIntegrationTest {
             new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient), metrics,
             Runnable::run);
         groundingStage = new GroundingStage(kakaoClient, metrics, Runnable::run);
-        urlEnricher = new PlaceUrlEnricher(kakaoClient, metrics, Runnable::run);
     }
 
     @AfterEach
@@ -306,50 +303,6 @@ class AiCourseStagesStubIntegrationTest {
     }
 
     @Nested
-    @DisplayName("URL 보강")
-    class UrlEnrichment {
-
-        @Test
-        @DisplayName("이름이 맞고 좌표도 가까우면 URL 이 붙는다")
-        void attachesUrl() {
-            stubKakaoDocuments(kakaoDocument("황리단길", "AT4", ANCHOR_X, ANCHOR_Y));
-
-            List<GroundedPlace> enriched = urlEnricher.enrich("경주",
-                List.of(placeWithoutUrl("황리단길", 35.8386877792, 129.2104983997)),
-                CourseDeadline.unbounded());
-
-            assertThat(enriched.get(0).placeUrl()).isEqualTo("http://place.map.kakao.com/1");
-        }
-
-        @Test
-        @DisplayName("좌표가 1km 밖이면 URL 을 비운다 — 엉뚱한 URL 은 URL 없음보다 나쁘다")
-        void rejectsDistantSameName() {
-            // 같은 상호명의 다른 지점. 이름 게이트만으로는 못 거른다.
-            stubKakaoDocuments(kakaoDocument("황리단길", "AT4", "129.2300000", "35.8386877"));
-
-            List<GroundedPlace> enriched = urlEnricher.enrich("경주",
-                List.of(placeWithoutUrl("황리단길", 35.8386877792, 129.2104983997)),
-                CourseDeadline.unbounded());
-
-            assertThat(enriched.get(0).placeUrl()).isNull();
-            assertThat(counter(AiCourseMetrics.PLACE_URL, "result", "too_far")).isEqualTo(1.0);
-        }
-
-        @Test
-        @DisplayName("예산이 소진되면 카카오를 한 번도 부르지 않는다")
-        void skipsWhenBudgetExhausted() {
-            stubKakaoDocuments(kakaoDocument("황리단길", "AT4", ANCHOR_X, ANCHOR_Y));
-
-            urlEnricher.enrich("경주",
-                List.of(placeWithoutUrl("황리단길", 35.8386877792, 129.2104983997)),
-                CourseDeadline.startingNow(Duration.ZERO));
-
-            assertThat(kakaoCallCount()).isZero();
-            assertThat(counter(AiCourseMetrics.PLACE_URL, "result", "skipped")).isEqualTo(1.0);
-        }
-    }
-
-    @Nested
     @DisplayName("에이전트까지 이어 붙인 흐름 (ROADMAP 6단계)")
     class WithAgents {
 
@@ -445,7 +398,7 @@ class AiCourseStagesStubIntegrationTest {
                 new PlannerAgent(llmClient, new PromptLoader(), Runnable::run),
                 retrievalStage,
                 new CuratorAgent(llmClient, new PromptLoader(), metrics, Runnable::run),
-                groundingStage, new RouteOptimizer(), urlEnricher, metrics,
+                groundingStage, new RouteOptimizer(), metrics,
                 new AiCourseProperties(30_000));
         }
 
@@ -591,11 +544,6 @@ class AiCourseStagesStubIntegrationTest {
 
     private static CuratedPlace suggested(String name) {
         return new CuratedPlace(CandidateSourceType.SUGGESTED, null, name);
-    }
-
-    private static GroundedPlace placeWithoutUrl(String name, double latitude, double longitude) {
-        return new GroundedPlace(name, SlotType.ATTRACTION, latitude, longitude,
-            "경북 경주시 포석로 1080", null, CandidateSourceType.SEEDED, null);
     }
 
     private double counter(String name, String... tags) {

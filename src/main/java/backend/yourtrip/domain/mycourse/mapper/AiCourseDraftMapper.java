@@ -46,7 +46,6 @@ public class AiCourseDraftMapper {
             coursePlace.startTime(),
             grounded.latitude(),
             grounded.longitude(),
-            grounded.placeUrl(),
             // GroundedPlace는 없는 주소를 ""로 정규화하지만, 저장 계층의 관례는 null이다
             // (기존 경로가 매칭 실패 시 null을 저장했고 응답 DTO도 nullable로 계약돼 있다)
             grounded.address().isBlank() ? null : grounded.address());

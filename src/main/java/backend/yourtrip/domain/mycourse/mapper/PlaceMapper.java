@@ -98,7 +98,6 @@ public class PlaceMapper {
             .startTime(resolvedPlace.startTime())
             .latitude(resolvedPlace.latitude())
             .longitude(resolvedPlace.longitude())
-            .placeUrl(resolvedPlace.placeUrl())
             .placeLocation(resolvedPlace.placeLocation())
             .build();
     }

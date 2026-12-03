@@ -429,7 +429,7 @@ class MyCourseServiceImplTest {
     private AiCoursePlace aiCoursePlace(String name, LocalTime startTime) {
         return new AiCoursePlace(
             new GroundedPlace(name, SlotType.ATTRACTION, 35.83, 129.22, "경북 경주시",
-                null, CandidateSourceType.SEEDED, null),
+                CandidateSourceType.SEEDED, null),
             startTime, 90);
     }
 

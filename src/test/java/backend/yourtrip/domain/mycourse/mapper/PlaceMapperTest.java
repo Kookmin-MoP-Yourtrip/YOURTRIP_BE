@@ -51,7 +51,7 @@ class PlaceMapperTest {
     @DisplayName("검증이 끝난 중간 표현은 좌표까지 그대로 엔티티에 옮긴다")
     void mapsResolvedPlaceIncludingCoordinates() {
         ResolvedPlace resolved = new ResolvedPlace("불국사", LocalTime.of(9, 30),
-            35.7900, 129.3320, "http://place.map.kakao.com/12760573", "경북 경주시 불국로 385");
+            35.7900, 129.3320, "경북 경주시 불국로 385");
 
         Place place = PlaceMapper.toEntityFromResolved(resolved, null);
 
@@ -60,6 +60,8 @@ class PlaceMapperTest {
         assertThat(place.getLatitude()).isEqualTo(35.7900);
         assertThat(place.getLongitude()).isEqualTo(129.3320);
         assertThat(place.getPlaceLocation()).isEqualTo("경북 경주시 불국로 385");
+        // AI 코스는 placeUrl 을 싣지 않는다
+        assertThat(place.getPlaceUrl()).isNull();
     }
 
     @Test

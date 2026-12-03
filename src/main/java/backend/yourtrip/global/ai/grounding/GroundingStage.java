@@ -323,15 +323,12 @@ public class GroundingStage {
             candidate.latitude(),
             candidate.longitude(),
             candidate.address(),
-            // 네이버·TourAPI 응답에는 카카오 플레이스 URL 이 없다 — 5-10 이 채운다.
-            null,
             candidate.source(),
             candidate.matchedModifier());
     }
 
     /**
-     * 카카오 응답을 장소로. <b>검증에 성공한 순간 {@code place_url}도 함께 승계한다</b> — 5-10이
-     * 같은 장소를 다시 부르지 않게 하기 위해서다.
+     * 카카오 응답을 장소로. 응답의 {@code place_url}은 쓰지 않는다 — AI 코스에는 placeUrl 을 싣지 않는다.
      *
      * <h2>업종 불일치는 <b>드롭이 아니라 보류</b>다 (이슈 #147)</h2>
      * 슬롯별 카테고리 제약(5-3)은 그대로 서 있지만, 걸린 후보를 그 자리에서 버리지 않고 장소까지
@@ -362,7 +359,6 @@ public class GroundingStage {
             latitude,
             longitude,
             PlaceMatchScorer.bestAddressOf(document),
-            document.place_url(),
             CandidateSourceType.SUGGESTED,
             null);
 

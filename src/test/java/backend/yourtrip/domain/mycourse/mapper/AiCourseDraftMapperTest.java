@@ -47,10 +47,10 @@ class AiCourseDraftMapperTest {
     }
 
     @Test
-    @DisplayName("이름·시각·좌표·URL·주소가 필드 그대로 옮겨진다")
+    @DisplayName("이름·시각·좌표·주소가 필드 그대로 옮겨진다")
     void fieldsAreMappedOneToOne() {
         GroundedPlace grounded = new GroundedPlace("대릉원", SlotType.ATTRACTION,
-            35.8383, 129.2113, "경북 경주시 계림로 9", "http://place.map.kakao.com/1",
+            35.8383, 129.2113, "경북 경주시 계림로 9",
             CandidateSourceType.SEEDED, StyleTag.HANOK);
 
         AiCourseDraft draft = draft(List.of(new AiCourseDay(1,
@@ -63,18 +63,7 @@ class AiCourseDraftMapperTest {
         assertThat(place.startTime()).isEqualTo(LocalTime.of(10, 30));
         assertThat(place.latitude()).isEqualTo(35.8383);
         assertThat(place.longitude()).isEqualTo(129.2113);
-        assertThat(place.placeUrl()).isEqualTo("http://place.map.kakao.com/1");
         assertThat(place.placeLocation()).isEqualTo("경북 경주시 계림로 9");
-    }
-
-    @Test
-    @DisplayName("placeUrl이 null인 장소(SEEDED/LISTED 보강 실패)는 null 그대로 통과한다")
-    void nullPlaceUrlPassesThrough() {
-        AiCourseDraft draft = draft(List.of(day(1, place("대릉원", SlotType.ATTRACTION))));
-
-        ResolvedPlace place = AiCourseDraftMapper.toResolvedDays(draft).get(0).places().get(0);
-
-        assertThat(place.placeUrl()).isNull();
     }
 
     @Test
@@ -82,7 +71,7 @@ class AiCourseDraftMapperTest {
     void blankAddressBecomesNull() {
         // GroundedPlace는 null 주소를 ""로 정규화하지만 저장 계층의 관례는 null이다
         GroundedPlace grounded = new GroundedPlace("대릉원", SlotType.ATTRACTION,
-            35.8383, 129.2113, null, null, CandidateSourceType.SEEDED, null);
+            35.8383, 129.2113, null, CandidateSourceType.SEEDED, null);
 
         AiCourseDraft draft = draft(List.of(new AiCourseDay(1,
             LocalTime.of(10, 0), LocalTime.of(23, 59),
@@ -115,7 +104,7 @@ class AiCourseDraftMapperTest {
 
     private AiCoursePlace place(String name, SlotType slotType) {
         return new AiCoursePlace(
-            new GroundedPlace(name, slotType, 35.83, 129.22, "경북 경주시", null,
+            new GroundedPlace(name, slotType, 35.83, 129.22, "경북 경주시",
                 CandidateSourceType.SEEDED, null),
             LocalTime.of(10, 0), 90);
     }

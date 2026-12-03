@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
  * {@code a - b < 0} 형태로만 비교해야 한다(javadoc이 지정한 관용구).
  *
  * <p><b>만료됐을 때 무엇을 할지는 이 타입이 정하지 않는다.</b> 스테이지마다 다르다 — 후보 공급은
- * 모인 만큼만 반환하고, {@code PlaceUrlEnricher}는 통째로 건너뛰며, 요청 전체를 실패시킬지
+ * 모인 만큼만 반환하고, 그라운딩은 남은 검증을 건너뛰며, 요청 전체를 실패시킬지
  * ({@code AI_COURSE_TIMEOUT})는 7단계 오케스트레이터가 판단한다.
  */
 public record CourseDeadline(long deadlineNanos) {
