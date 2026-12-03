@@ -24,11 +24,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 /**
@@ -77,13 +75,10 @@ public class GroundingStage {
 
     private final KakaoLocalClient kakaoLocalClient;
     private final AiCourseMetrics metrics;
-    private final Executor placeGroundingExecutor;
 
-    public GroundingStage(KakaoLocalClient kakaoLocalClient, AiCourseMetrics metrics,
-        @Qualifier("placeGroundingExecutor") Executor placeGroundingExecutor) {
+    public GroundingStage(KakaoLocalClient kakaoLocalClient, AiCourseMetrics metrics) {
         this.kakaoLocalClient = kakaoLocalClient;
         this.metrics = metrics;
-        this.placeGroundingExecutor = placeGroundingExecutor;
     }
 
     public List<GroundedDay> ground(String location, List<CuratedDay> curatedDays,
@@ -128,9 +123,10 @@ public class GroundingStage {
         }
 
         List<String> ordered = List.copyOf(names);
+        // 이름마다 카카오 검색 하나. 호출이 스레드를 쥐지 않으므로 이름 수만큼 동시에 나간다 —
+        // 예전에는 후보 공급과 같은 16스레드 풀을 나눠 써서 그쪽이 밀리면 여기도 같이 밀렸다.
         List<CompletableFuture<PlaceLookup>> futures = ordered.stream()
-            .map(name -> CompletableFuture.supplyAsync(
-                () -> kakaoLocalClient.lookupBestPlace(name, location), placeGroundingExecutor))
+            .map(name -> kakaoLocalClient.lookupBestPlaceMono(name, location).toFuture())
             .toList();
         awaitAll(futures, deadline);
 
@@ -141,6 +137,8 @@ public class GroundingStage {
                 lookups.put(ordered.get(i), future.join());
             }
         }
+        // 마감에 끊긴 검색은 취소해 커넥션을 돌려준다. 원본 future 라 취소가 HTTP 까지 내려간다.
+        futures.forEach(future -> future.cancel(true));
         return lookups;
     }
 

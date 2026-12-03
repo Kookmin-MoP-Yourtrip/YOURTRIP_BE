@@ -11,6 +11,7 @@ import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
 
 /**
  * 한국관광공사 TourAPI를 후보로 바꾸는 어댑터 — <b>관광 슬롯의 커버리지·분류 축</b> (ROADMAP 5-8).
@@ -65,17 +66,18 @@ public class TourApiSource {
      *
      * <p>후보의 {@code slotType}은 {@code contentTypeId}의 <b>기본 슬롯</b>으로 채워 둔다.
      * 실제 슬롯 배정은 호출자가 {@code withSlotType}으로 한다.
+     *
+     * <p>구독해야 호출이 나간다. 오류 신호는 내지 않는다 — 실패는 {@code FAILED} 배치다.
      */
-    public CandidateBatch fetch(double latitude, double longitude, int contentTypeId) {
-        TourApiResult result =
-            tourApiClient.search(latitude, longitude, contentTypeId, TourApiClient.MAX_ROWS);
-
-        return switch (result) {
-            case TourApiResult.Found found ->
-                CandidateBatch.of(toCandidates(found.places(), defaultSlotOf(contentTypeId)));
-            case TourApiResult.Empty ignored -> CandidateBatch.empty();
-            case TourApiResult.Failed failed -> CandidateBatch.failed(failed.cause());
-        };
+    public Mono<CandidateBatch> fetch(double latitude, double longitude, int contentTypeId) {
+        return tourApiClient
+            .searchMono(latitude, longitude, contentTypeId, TourApiClient.MAX_ROWS)
+            .map(result -> switch (result) {
+                case TourApiResult.Found found ->
+                    CandidateBatch.of(toCandidates(found.places(), defaultSlotOf(contentTypeId)));
+                case TourApiResult.Empty ignored -> CandidateBatch.empty();
+                case TourApiResult.Failed failed -> CandidateBatch.failed(failed.cause());
+            });
     }
 
     private static SlotType defaultSlotOf(int contentTypeId) {

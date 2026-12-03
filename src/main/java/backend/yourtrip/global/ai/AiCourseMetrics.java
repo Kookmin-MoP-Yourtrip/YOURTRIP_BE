@@ -286,6 +286,19 @@ public class AiCourseMetrics {
     public static final String REQUEST_DURATION = "ai.course.request.duration";
 
     /**
+     * <b>단계에 들어설 때 남아 있던 요청 예산</b> (병목 진단).
+     *
+     * <p>{@link #PIPELINE_DURATION}은 단계가 시간을 얼마나 <b>썼는지</b>만 말한다. #229에서 504의 직접
+     * 원인은 후보 공급이 예산 안에 끝나지 못한 것이었는데, 그것이 "후보 공급이 느렸다"인지 "앞 단계
+     * (Planner의 LLM 슬롯 대기)가 예산을 먹어 후보 공급이 몇 초밖에 받지 못했다"인지는 소요 시간만으로
+     * 가를 수 없다. 진입 시점의 잔여 예산이 그 둘을 가른다.
+     *
+     * <p>단계별 p95의 합이 전체 p95가 아닌 것처럼({@link #REQUEST_DURATION}), 앞 단계 소요 시간의 분포로
+     * 이 값을 역산할 수 없다. 그래서 따로 잰다.
+     */
+    public static final String STAGE_BUDGET_REMAINING = "ai.course.stage.budget.remaining";
+
+    /**
      * <b>요청 풀의 제출 거절 횟수(429로 돌려보낸 요청 수).</b> 처리 중인 요청이 풀 크기만큼 쌓이면 정상 처리 중이어도 오른다.
      * 후속 단계가 정체했는지는 이 값만으로 알 수 없어 실행기·단계별 지표와 함께 본다.
      * 거절은 4xx라 {@code GlobalExceptionHandler}가 DEBUG로만 남기므로 이 지표가 유일한 신호다.
@@ -419,6 +432,7 @@ public class AiCourseMetrics {
         }
         for (PipelineStage stage : PipelineStage.values()) {
             pipelineTimer(stage);
+            stageBudgetRemainingTimer(stage);
         }
         requestTimer();
         saturatedCounter();
@@ -644,6 +658,13 @@ public class AiCourseMetrics {
     }
 
     /**
+     * 단계에 들어설 때 남아 있던 예산을 기록한다. 이미 소진됐으면 0이다.
+     */
+    public void stageBudgetRemaining(PipelineStage stage, long remainingMs) {
+        stageBudgetRemainingTimer(stage).record(Math.max(0, remainingMs), TimeUnit.MILLISECONDS);
+    }
+
+    /**
      * 요청 하나의 시작부터 끝까지 (ROADMAP 7-5 보강). 실패해도 기록한다 — hard fail로 끝난
      * 요청도 그 시간만큼 예산을 썼다는 사실은 성공했을 때와 다르지 않다.
      */
@@ -712,6 +733,16 @@ public class AiCourseMetrics {
 
     private Timer pipelineTimer(PipelineStage stage) {
         return Timer.builder(PIPELINE_DURATION)
+            .tag("stage", tag(stage.name()))
+            .publishPercentileHistogram()
+            .minimumExpectedValue(LATENCY_MIN)
+            .maximumExpectedValue(PIPELINE_LATENCY_MAX)
+            .register(registry);
+    }
+
+    /** 상한은 요청 예산과 같다 — 남은 예산이 예산보다 클 수는 없다. */
+    private Timer stageBudgetRemainingTimer(PipelineStage stage) {
+        return Timer.builder(STAGE_BUDGET_REMAINING)
             .tag("stage", tag(stage.name()))
             .publishPercentileHistogram()
             .minimumExpectedValue(LATENCY_MIN)

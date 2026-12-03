@@ -59,8 +59,8 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
  * Curator, 슬롯별 후보 공급, 후보별 그라운딩)이 전부 순차로 퇴화해 운영보다 구조적으로 느려진다 —
  * 스모크에서 41.9초 / 38.0초가 나왔는데 E2E 실측(운영 배선)은 22.6초 / 28.0초였다.
  *
- * <p>그래서 호출자가 {@link AsyncConfig}를 직접 인스턴스화해 <b>운영과 같은 풀 설정</b>(aiAgent
- * 슬롯 × 4 / placeGrounding core 8)을 넘긴다. aiAgent 풀은
+ * <p>그래서 호출자가 <b>운영과 같은 풀 설정</b>(aiAgent 슬롯 × 4)을 넘긴다. 장소 API 호출은 풀 없이
+ * 논블로킹으로 돌므로 넘길 실행기가 없다 — 운영과 같은 클라이언트를 쓰면 그대로 운영과 같다. aiAgent 풀은
  * {@link AsyncConfig#agentExecutorFor}에 하네스의 슬롯 수를 넘겨 만든다 — 운영과 같은 규칙으로
  * 슬롯을 따라가야 슬롯 수를 바꿔 잰 값이 운영에 그대로 옮겨진다. Spring 컨텍스트 없이도
  * 그 메서드는 평범한 팩토리라 그대로 부를 수 있고, 설정이 바뀌면 하네스가 자동으로 따라간다 —
@@ -95,8 +95,7 @@ final class PipelineBenchmarkWiring {
     record Limits(int budgetMs, int llmTimeoutMs, int maxConcurrentCalls) {}
 
     static AiCoursePipeline pipeline(MeterRegistry registry, KakaoLocalClient kakaoClient,
-        ThreadPoolTaskExecutor agentExecutor, ThreadPoolTaskExecutor groundingExecutor,
-        ApiKeys keys, Limits limits) {
+        ThreadPoolTaskExecutor agentExecutor, ApiKeys keys, Limits limits) {
 
         AiCourseMetrics metrics = new AiCourseMetrics(registry);
         AiLlmProperties properties = llmProperties(keys.openAi(), limits);
@@ -117,9 +116,9 @@ final class PipelineBenchmarkWiring {
             new PlannerAgent(llmClient, promptLoader, agentExecutor),
             new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
                 new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient),
-                metrics, groundingExecutor),
+                metrics),
             new CuratorAgent(llmClient, promptLoader, metrics, agentExecutor),
-            new GroundingStage(kakaoClient, metrics, groundingExecutor),
+            new GroundingStage(kakaoClient, metrics),
             new RouteOptimizer(),
             metrics,
             new AiCourseProperties(limits.budgetMs()));

@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.publisher.Mono;
 
 /**
  * 네이버 지역검색 클라이언트 — 후보 공급의 <b>인기 축</b>(ROADMAP 4-1).
@@ -113,81 +114,111 @@ public class NaverLocalClient {
     }
 
     /**
-     * 지역검색 1회.
+     * 지역검색 1회를 <b>호출 스레드에서 기다려</b> 받는다. 실호출 프로브·벤치마크용이다.
+     * 운영 경로(후보 공급)는 스레드를 쥐지 않는 {@link #searchMono}를 쓴다.
+     */
+    public NaverLocalResult search(String query, int display) {
+        return searchMono(query, display).block();
+    }
+
+    /**
+     * 지역검색 1회. <b>구독해야 호출이 나가고, 어떤 스레드도 붙잡지 않는다.</b>
+     *
+     * <p>흐름은 "제한기에서 차례 예약 → 그 시각까지 타이머로 대기 → HTTP" 다. 예약은 구독 시점에
+     * 일어난다({@code Mono.defer}) — 조립만 하고 구독하지 않은 호출이 차례를 소비하지 않게 하려는 것이다.
+     *
+     * <p>대기 중이나 HTTP 중에 구독이 취소되면(요청 마감) 타이머와 커넥션이 함께 취소된다. 예약한 차례는
+     * 돌려받지 않는다({@link NaverRateLimiter} 참고).
+     *
+     * <p><b>오류 신호를 내지 않는다.</b> 실패는 모두 {@link NaverLocalResult.Failed} 값으로 끝난다 —
+     * 동기 시절의 "예외를 던지지 않는다" 계약을 리액티브로 옮긴 것이다.
      *
      * @param query   {@code "{area} {searchHint}"} 또는 스타일 modifier가 붙은 변주
      * @param display 요청 건수. {@link #MAX_DISPLAY}를 넘겨도 5건으로 잘린다
      */
-    public NaverLocalResult search(String query, int display) {
+    public Mono<NaverLocalResult> searchMono(String query, int display) {
         if (query == null || query.isBlank()) {
-            return new NaverLocalResult.Empty();
+            return Mono.just(new NaverLocalResult.Empty());
         }
         int size = Math.min(Math.max(display, 1), MAX_DISPLAY);
-        NaverLocalResult throttled = awaitTurn(query);
-        if (throttled != null) {
-            return throttled;
-        }
-        try {
-            NaverLocalResponse response = naverWebClient.get()
-                .uri(uriBuilder -> uriBuilder
-                    .path(LOCAL_PATH)
-                    .queryParam("query", query)
-                    .queryParam("display", size)
-                    .queryParam("sort", SORT_BY_COMMENT)
-                    .build())
-                .retrieve()
-                .bodyToMono(NaverLocalResponse.class)
-                // 타임아웃은 NaverConfig의 HttpClient(connect 2초 / response 3초)가 담당한다.
-                // block(Duration)으로 제한하면 초과 시 IllegalStateException 이 던져져 아래
-                // WebClientException catch 를 빠져나간다(카카오에서 실제로 겪은 결함이다).
-                .block();
-
-            List<NaverPlace> places = NaverPlaceMapper.toPlaces(response);
-            if (places.isEmpty()) {
-                log.debug("네이버 지역검색 결과 0건: query={}", query);
+        return Mono.defer(() -> {
+            long waitNanos = rateLimiter.reserve();
+            if (waitNanos < 0) {
+                return Mono.just(rejected(query));
             }
-            return NaverLocalResult.of(places);
-        } catch (WebClientResponseException e) {
-            ApiFailureCause cause = classify(e);
-            log.warn("네이버 지역검색 실패({}): query={}, status={}, body={}",
-                cause, query, e.getStatusCode(), e.getResponseBodyAsString());
-            return new NaverLocalResult.Failed(cause, e.getStatusCode().toString());
-        } catch (WebClientException e) {
-            // 타임아웃·커넥션 실패·풀 고갈은 WebClientRequestException 으로 올라온다.
-            log.warn("네이버 지역검색 호출 실패: query={}, error={}", query, e.getMessage());
-            return new NaverLocalResult.Failed(
-                ApiFailureCause.TRANSPORT_ERROR, e.getMessage());
-        } catch (RuntimeException e) {
-            // 200인데 본문이 스키마와 다른 경우(역직렬화 실패). 후보 공급이 죽어도 코스는 살아야 한다.
-            log.warn("네이버 지역검색 응답 해석 실패: query={}, error={}", query, e.getMessage());
-            return new NaverLocalResult.Failed(ApiFailureCause.MALFORMED, e.getMessage());
-        }
+            Mono<NaverLocalResult> call = request(query, size);
+            if (waitNanos == 0) {
+                acquiredWait.record(0, TimeUnit.NANOSECONDS);
+                return call;
+            }
+            // 대기는 타이머가 끝난 뒤에 기록한다. 예약 시점에 기록하면 대기 중 취소된 호출(요청 마감)의
+            // 예약 시간까지 "기다린 시간"으로 쌓여, 실제로 기다리지도 보내지도 않은 몫만큼 대기 비용이
+            // 부풀려진다.
+            return Mono.delay(Duration.ofNanos(waitNanos))
+                .doOnNext(ignored -> acquiredWait.record(waitNanos, TimeUnit.NANOSECONDS))
+                .then(call);
+        }).onErrorResume(e -> Mono.just(failure(query, e)));
     }
 
     /**
-     * 제한기에서 차례를 기다린다. 차례를 얻으면 {@code null}, 못 얻으면 호출부가 그대로 돌려줄 실패다.
+     * 타임아웃은 NaverConfig의 HttpClient(connect 2초 / response 3초)가 담당한다. 여기서 따로
+     * {@code timeout}을 걸지 않는 이유는 동기 시절 {@code block(Duration)}을 쓰지 않은 것과 같다 —
+     * 시간 제한은 한 군데에서만 정한다.
+     */
+    private Mono<NaverLocalResult> request(String query, int size) {
+        return naverWebClient.get()
+            .uri(uriBuilder -> uriBuilder
+                .path(LOCAL_PATH)
+                .queryParam("query", query)
+                .queryParam("display", size)
+                .queryParam("sort", SORT_BY_COMMENT)
+                .build())
+            .retrieve()
+            .bodyToMono(NaverLocalResponse.class)
+            // 본문이 비면 Mono 가 값 없이 끝난다. 동기 시절 block() 이 null 을 돌려주던 경우와 같게
+            // 매퍼에 null 을 넘겨 0건으로 처리한다.
+            .map(response -> toResult(query, response))
+            .switchIfEmpty(Mono.fromSupplier(() -> toResult(query, null)));
+    }
+
+    private static NaverLocalResult toResult(String query, NaverLocalResponse response) {
+        List<NaverPlace> places = NaverPlaceMapper.toPlaces(response);
+        if (places.isEmpty()) {
+            log.debug("네이버 지역검색 결과 0건: query={}", query);
+        }
+        return NaverLocalResult.of(places);
+    }
+
+    /**
+     * 제한기가 차례를 주지 않은 호출. 기다리지 않고 바로 실패로 끝난다.
      *
      * <p>거절을 {@link ApiFailureCause#RATE_LIMITED}로 돌려주는 이유: 결과가 429 를 맞은 것과 같다 —
      * 그 질의의 후보만 빠지고 나머지는 fail-open 으로 계속된다. 다른 점은 <b>네이버에 닿지 않았다</b>는
-     * 것뿐이라, 그 구분은 {@link #THROTTLE_WAIT}{@code {result=rejected}}가 맡는다.
+     * 것뿐이라, 그 구분은 {@link #THROTTLE_WAIT}{@code {result=rejected}}가 맡는다. 거절은 자지 않으므로
+     * 기록하는 대기는 0이다 — 시계열은 건수를 세는 데 쓴다.
      */
-    private NaverLocalResult awaitTurn(String query) {
-        long startedAt = System.nanoTime();
-        try {
-            long waited = rateLimiter.acquire();
-            if (waited < 0) {
-                rejectedWait.record(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS);
-                log.warn("네이버 지역검색 호출 속도 상한으로 포기: query={}", query);
-                return new NaverLocalResult.Failed(ApiFailureCause.RATE_LIMITED, "local throttle");
-            }
-            acquiredWait.record(waited, TimeUnit.NANOSECONDS);
-            return null;
-        } catch (InterruptedException e) {
-            // 요청 마감으로 끊긴 것이다. 플래그를 되살려 위쪽이 인터럽트를 알게 한다(#176 의 원칙).
-            Thread.currentThread().interrupt();
-            return new NaverLocalResult.Failed(ApiFailureCause.TRANSPORT_ERROR,
-                "interrupted while throttled");
+    private NaverLocalResult rejected(String query) {
+        rejectedWait.record(0, TimeUnit.NANOSECONDS);
+        log.warn("네이버 지역검색 호출 속도 상한으로 포기: query={}", query);
+        return new NaverLocalResult.Failed(ApiFailureCause.RATE_LIMITED, "local throttle");
+    }
+
+    /** 동기 시절 catch 세 갈래를 그대로 옮긴 분류다. 순서가 중요하다 — 하위 타입부터 본다. */
+    private static NaverLocalResult failure(String query, Throwable e) {
+        if (e instanceof WebClientResponseException response) {
+            ApiFailureCause cause = classify(response);
+            log.warn("네이버 지역검색 실패({}): query={}, status={}, body={}",
+                cause, query, response.getStatusCode(), response.getResponseBodyAsString());
+            return new NaverLocalResult.Failed(cause, response.getStatusCode().toString());
         }
+        if (e instanceof WebClientException) {
+            // 타임아웃·커넥션 실패·풀 고갈은 WebClientRequestException 으로 올라온다.
+            log.warn("네이버 지역검색 호출 실패: query={}, error={}", query, e.getMessage());
+            return new NaverLocalResult.Failed(ApiFailureCause.TRANSPORT_ERROR, e.getMessage());
+        }
+        // 200인데 본문이 스키마와 다른 경우(역직렬화 실패). 후보 공급이 죽어도 코스는 살아야 한다.
+        log.warn("네이버 지역검색 응답 해석 실패: query={}, error={}", query, e.getMessage());
+        return new NaverLocalResult.Failed(ApiFailureCause.MALFORMED, e.getMessage());
     }
 
     private static ApiFailureCause classify(WebClientResponseException e) {

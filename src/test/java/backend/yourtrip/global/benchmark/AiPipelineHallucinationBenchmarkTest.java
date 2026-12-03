@@ -236,12 +236,10 @@ class AiPipelineHallucinationBenchmarkTest {
             KakaoConfig.buildKakaoWebClient("https://dapi.kakao.com", kakaoKey));
 
         // 운영 배선을 그대로 쓴다 — PipelineBenchmarkWiring javadoc "실행기는 운영 것을 쓴다" 참고.
-        AsyncConfig asyncConfig = new AsyncConfig();
         ThreadPoolTaskExecutor agentExecutor = AsyncConfig.agentExecutorFor(MAX_CONCURRENT_CALLS);
-        ThreadPoolTaskExecutor groundingExecutor = asyncConfig.placeGroundingExecutor();
 
         AiCoursePipeline pipeline = PipelineBenchmarkWiring.pipeline(registry, kakaoClient,
-            agentExecutor, groundingExecutor,
+            agentExecutor,
             new PipelineBenchmarkWiring.ApiKeys(openAiKey, naverId, naverSecret, tourKey),
             new PipelineBenchmarkWiring.Limits(BUDGET_MS, LLM_TIMEOUT_MS, MAX_CONCURRENT_CALLS));
         ObjectMapper draftMapper = new ObjectMapper()
@@ -276,7 +274,6 @@ class AiPipelineHallucinationBenchmarkTest {
                 report(rows, outcomes, registry, runTag);
             }
             agentExecutor.shutdown();
-            groundingExecutor.shutdown();
         }
 
         assertThat(rows).as("측정된 장소가 하나도 없다 — 키나 네트워크를 확인하라").isNotEmpty();

@@ -7,6 +7,7 @@ import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
 
 /**
  * day 권역의 중심 좌표를 구한다 (ROADMAP 4-8). <b>TourAPI 조회의 입력을 만드는 단계다.</b>
@@ -54,10 +55,10 @@ public class AreaGeocoder {
      * @param anchor   Planner가 낸 권역 안의 랜드마크("대릉원"). 없으면 건너뛴다
      * @return 좌표와 {@link GeocodeOutcome}. 실패해도 예외를 던지지 않는다(fail-open)
      */
-    public GeocodeResult geocode(String location, String area, String anchor) {
+    public Mono<GeocodeResult> geocode(String location, String area, String anchor) {
         if (location == null || location.isBlank()) {
             log.warn("지오코딩 생략 — 여행지가 비어 있다");
-            return GeocodeResult.noResult();
+            return Mono.just(GeocodeResult.noResult());
         }
 
         // 순서가 곧 캐스케이드다. 앞의 것일수록 권역을 좁게 짚는다.
@@ -65,37 +66,47 @@ public class AreaGeocoder {
             new Attempt(anchor, GeocodeOutcome.HIT),
             new Attempt(area, GeocodeOutcome.FALLBACK_AREA),
             new Attempt(location, GeocodeOutcome.FALLBACK_LOCATION));
+        return attempt(attempts, 0, location);
+    }
 
-        for (Attempt attempt : attempts) {
-            if (attempt.query() == null || attempt.query().isBlank()) {
-                // 물어볼 말이 없는 단계는 호출 없이 건너뛴다. 클라이언트에 맡기면 안 된다 —
-                // 거기서는 접두사가 붙어 "경주시 "가 되므로 빈 문자열로 보이지 않는다.
-                continue;
-            }
-            boolean isLastResort = attempt.outcome() == GeocodeOutcome.FALLBACK_LOCATION;
-            PlaceLookup lookup = isLastResort
-                ? kakaoLocalClient.lookupFirstPlace(location)
-                : kakaoLocalClient.lookupBestPlace(attempt.query(), location);
+    /**
+     * 캐스케이드의 {@code index}번째 단계부터. <b>앞 단계의 결과를 보고 다음 단계를 정하므로</b>
+     * 병렬로 던지지 않고 {@code flatMap}으로 이어 붙인다 — 동기 시절 반복문과 순서·중단 조건이 같다.
+     */
+    private Mono<GeocodeResult> attempt(List<Attempt> attempts, int index, String location) {
+        if (index >= attempts.size()) {
+            log.info("지오코딩 무결과 — 그 day의 TourAPI를 건너뛴다: location={}", location);
+            return Mono.just(GeocodeResult.noResult());
+        }
+        Attempt attempt = attempts.get(index);
+        if (attempt.query() == null || attempt.query().isBlank()) {
+            // 물어볼 말이 없는 단계는 호출 없이 건너뛴다. 클라이언트에 맡기면 안 된다 —
+            // 거기서는 접두사가 붙어 "경주시 "가 되므로 빈 문자열로 보이지 않는다.
+            return attempt(attempts, index + 1, location);
+        }
+        boolean isLastResort = attempt.outcome() == GeocodeOutcome.FALLBACK_LOCATION;
+        Mono<PlaceLookup> lookup = isLastResort
+            ? kakaoLocalClient.lookupFirstPlaceMono(location)
+            : kakaoLocalClient.lookupBestPlaceMono(attempt.query(), location);
 
-            if (lookup instanceof PlaceLookup.Failed failed) {
+        return lookup.flatMap(result -> {
+            if (result instanceof PlaceLookup.Failed failed) {
                 log.warn("지오코딩 중단 — 카카오 호출 실패: location={}, cause={}, detail={}",
                     location, failed.cause(), failed.detail());
-                return GeocodeResult.failed();
+                return Mono.just(GeocodeResult.failed());
             }
-            if (lookup instanceof PlaceLookup.Found found) {
+            if (result instanceof PlaceLookup.Found found) {
                 GeocodeResult resolved = toResult(found.document(), attempt.outcome());
                 if (resolved != null) {
-                    return resolved;
+                    return Mono.just(resolved);
                 }
                 // 좌표를 못 읽은 경우다. 찾긴 찾았으나 쓸 수 없으므로 다음 단계로 넘어간다 —
                 // 중단할 일은 아니다(카카오는 멀쩡하다).
                 log.warn("지오코딩 결과에 좌표가 없다: query={}, place={}",
                     attempt.query(), found.document().place_name());
             }
-        }
-
-        log.info("지오코딩 무결과 — 그 day의 TourAPI를 건너뛴다: location={}", location);
-        return GeocodeResult.noResult();
+            return attempt(attempts, index + 1, location);
+        });
     }
 
     /** @return 좌표를 읽지 못하면 {@code null}(= 다음 단계로 넘어가라) */

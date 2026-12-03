@@ -15,8 +15,8 @@ import org.junit.jupiter.api.Test;
 /**
  * {@link NaverRateLimiter} — 버스트 뒤 고른 간격, 대기 상한 거절 (이슈 #185).
  *
- * <p>시계와 대기를 가짜로 바꿔 <b>실제로 자지 않고</b> 잰다. 대기는 시계를 그만큼 앞으로 민다 —
- * 실제 스레드가 잔 뒤 다시 시계를 읽는 것과 같은 효과다.
+ * <p>시계를 가짜로 바꿔 잰다. 제한기는 예약만 하고 자지 않으므로, "기다렸다가 보낸 뒤 다음 호출을
+ * 예약한다"는 순차 호출자의 흐름은 {@link #sendAfterWait}가 시계를 대기만큼 밀어 흉내 낸다.
  */
 @DisplayName("NaverRateLimiter — 서버 단위 호출 속도 제한 (이슈 #185)")
 class NaverRateLimiterTest {
@@ -30,10 +30,17 @@ class NaverRateLimiterTest {
     private final List<Long> sleeps = new ArrayList<>();
 
     private NaverRateLimiter limiter(int burst, long maxWaitMs) {
-        return new NaverRateLimiter(RATE, burst, maxWaitMs, clock::get, nanos -> {
-            sleeps.add(nanos);
-            clock.addAndGet(nanos);
-        });
+        return new NaverRateLimiter(RATE, burst, maxWaitMs, clock::get);
+    }
+
+    /** 예약한 대기만큼 시간이 흐른 뒤 보내는 호출자 하나. 다음 예약은 그 시각에 일어난다. */
+    private long sendAfterWait(NaverRateLimiter limiter) {
+        long wait = limiter.reserve();
+        if (wait > 0) {
+            sleeps.add(wait);
+            clock.addAndGet(wait);
+        }
+        return wait;
     }
 
     @Nested
@@ -46,7 +53,7 @@ class NaverRateLimiterTest {
             NaverRateLimiter limiter = limiter(15, 2_000);
 
             for (int i = 0; i < 15; i++) {
-                assertThat(limiter.acquire()).as("%d번째", i + 1).isZero();
+                assertThat(sendAfterWait(limiter)).as("%d번째", i + 1).isZero();
             }
             assertThat(sleeps).isEmpty();
         }
@@ -56,22 +63,22 @@ class NaverRateLimiterTest {
         void spacesCallsAfterBurst() throws Exception {
             NaverRateLimiter limiter = limiter(15, 2_000);
             for (int i = 0; i < 15; i++) {
-                limiter.acquire();
+                sendAfterWait(limiter);
             }
 
-            assertThat(limiter.acquire()).isEqualTo(40 * MS);
-            assertThat(limiter.acquire()).isEqualTo(40 * MS);
+            assertThat(sendAfterWait(limiter)).isEqualTo(40 * MS);
+            assertThat(sendAfterWait(limiter)).isEqualTo(40 * MS);
         }
 
         @Test
         @DisplayName("한꺼번에 몰린 호출의 대기는 줄 선 순서대로 간격만큼 늘어난다 — 시계가 멈춘 채 예약만 쌓인다")
         void queuedWaitsGrowLinearly() throws Exception {
-            // 대기가 시계를 밀지 않게 해 "같은 순간 몰린 호출들"을 흉내 낸다.
-            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 2_000, clock::get, nanos -> { });
+            // 시계를 밀지 않아 "같은 순간 몰린 호출들"을 흉내 낸다.
+            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 2_000, clock::get);
 
             List<Long> waits = new ArrayList<>();
             for (int i = 0; i < 4; i++) {
-                waits.add(limiter.acquire());
+                waits.add(limiter.reserve());
             }
             assertThat(waits).containsExactly(0L, 40 * MS, 80 * MS, 120 * MS);
         }
@@ -81,12 +88,12 @@ class NaverRateLimiterTest {
         void refillsAfterIdle() throws Exception {
             NaverRateLimiter limiter = limiter(3, 2_000);
             for (int i = 0; i < 3; i++) {
-                limiter.acquire();
+                sendAfterWait(limiter);
             }
             clock.addAndGet(1_000 * MS);
 
             for (int i = 0; i < 3; i++) {
-                assertThat(limiter.acquire()).isZero();
+                assertThat(sendAfterWait(limiter)).isZero();
             }
         }
 
@@ -97,7 +104,7 @@ class NaverRateLimiterTest {
             long start = clock.get();
             int sent = 0;
             while (true) {
-                limiter.acquire();
+                sendAfterWait(limiter);
                 if (clock.get() - start >= TimeUnit.SECONDS.toNanos(1)) {
                     break;
                 }
@@ -113,28 +120,28 @@ class NaverRateLimiterTest {
     class MaxWait {
 
         @Test
-        @DisplayName("상한보다 오래 기다려야 하면 -1 로 거절하고 자지 않는다")
+        @DisplayName("상한보다 오래 기다려야 하면 -1 로 거절한다")
         void rejectsBeyondMaxWait() throws Exception {
-            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 100, clock::get, nanos -> { });
+            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 100, clock::get);
 
-            assertThat(limiter.acquire()).isZero();          // 0ms
-            assertThat(limiter.acquire()).isEqualTo(40 * MS); // 40ms
-            assertThat(limiter.acquire()).isEqualTo(80 * MS); // 80ms
-            assertThat(limiter.acquire()).as("120ms > 상한 100ms").isEqualTo(-1);
+            assertThat(limiter.reserve()).isZero();          // 0ms
+            assertThat(limiter.reserve()).isEqualTo(40 * MS); // 40ms
+            assertThat(limiter.reserve()).isEqualTo(80 * MS); // 80ms
+            assertThat(limiter.reserve()).as("120ms > 상한 100ms").isEqualTo(-1);
         }
 
         @Test
         @DisplayName("거절은 차례를 예약하지 않는다 — 포기한 호출이 뒤 호출의 대기를 늘리면 안 된다")
         void rejectionDoesNotReserve() throws Exception {
-            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 100, clock::get, nanos -> { });
+            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 100, clock::get);
             for (int i = 0; i < 3; i++) {
-                limiter.acquire();
+                limiter.reserve();
             }
-            assertThat(limiter.acquire()).isEqualTo(-1);
-            assertThat(limiter.acquire()).isEqualTo(-1);
+            assertThat(limiter.reserve()).isEqualTo(-1);
+            assertThat(limiter.reserve()).isEqualTo(-1);
 
             clock.addAndGet(40 * MS);
-            assertThat(limiter.acquire())
+            assertThat(limiter.reserve())
                 .as("거절이 예약했다면 여기서도 상한을 넘었을 것이다")
                 .isEqualTo(80 * MS);
         }
@@ -147,7 +154,7 @@ class NaverRateLimiterTest {
         @Test
         @DisplayName("여러 스레드가 동시에 와도 같은 차례를 두 번 주지 않는다")
         void reservesDistinctSlotsAcrossThreads() throws Exception {
-            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 60_000, clock::get, nanos -> { });
+            NaverRateLimiter limiter = new NaverRateLimiter(RATE, 1, 60_000, clock::get);
             int threads = 16;
             List<Long> waits = java.util.Collections.synchronizedList(new ArrayList<>());
             CountDownLatch start = new CountDownLatch(1);
@@ -156,7 +163,7 @@ class NaverRateLimiterTest {
                 workers.add(Thread.ofPlatform().start(() -> {
                     try {
                         start.await();
-                        waits.add(limiter.acquire());
+                        waits.add(limiter.reserve());
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
@@ -180,7 +187,7 @@ class NaverRateLimiterTest {
         void unlimitedNeverWaits() throws Exception {
             NaverRateLimiter unlimited = NaverRateLimiter.unlimited();
             for (int i = 0; i < 1_000; i++) {
-                assertThat(unlimited.acquire()).isZero();
+                assertThat(unlimited.reserve()).isZero();
             }
         }
 

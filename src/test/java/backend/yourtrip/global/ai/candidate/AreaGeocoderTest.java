@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
 
 /**
  * {@link AreaGeocoder} 캐스케이드 테스트 (ROADMAP 4-8).
@@ -72,7 +73,7 @@ class AreaGeocoderTest {
         void resolvesByAnchor() {
             stubQuery(ANCHOR_QUERY, document("대릉원", "128.9", "35.83"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.HIT);
             assertThat(result.latitude()).isEqualTo(35.83);
@@ -85,7 +86,7 @@ class AreaGeocoderTest {
         void fallsBackToArea() {
             stubQuery(AREA_QUERY, document("황리단길", "129.21", "35.83"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.FALLBACK_AREA);
             assertThat(result.hasCoordinate()).isTrue();
@@ -97,7 +98,7 @@ class AreaGeocoderTest {
         void fallsBackToLocation() {
             stubQuery(LOCATION, document("경주시청", "129.22", "35.85"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.FALLBACK_LOCATION);
             assertThat(result.hasCoordinate()).isTrue();
@@ -107,7 +108,7 @@ class AreaGeocoderTest {
         @Test
         @DisplayName("셋 다 무결과면 NO_RESULT다 — 그 day의 TourAPI를 건너뛴다")
         void noResultWhenEveryStepIsEmpty() {
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.NO_RESULT);
             assertThat(result.hasCoordinate()).isFalse();
@@ -129,7 +130,7 @@ class AreaGeocoderTest {
             stubQuery(AREA_QUERY, document("황리단길", "129.21", "35.83"));
             stubQuery(LOCATION, document("경주시청", "129.22", "35.85"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.FAILED);
             wireMock.verify(1, getRequestedFor(urlPathEqualTo(SEARCH_PATH)));
@@ -143,7 +144,7 @@ class AreaGeocoderTest {
                 .willReturn(aResponse().withStatus(429)));
             stubQuery(LOCATION, document("경주시청", "129.22", "35.85"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.FAILED);
             wireMock.verify(2, getRequestedFor(urlPathEqualTo(SEARCH_PATH)));
@@ -159,7 +160,7 @@ class AreaGeocoderTest {
         void skipsBlankAnchorWithoutCalling() {
             stubQuery(AREA_QUERY, document("황리단길", "129.21", "35.83"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, null);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, null).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.FALLBACK_AREA);
             wireMock.verify(1, getRequestedFor(urlPathEqualTo(SEARCH_PATH)));
@@ -168,7 +169,7 @@ class AreaGeocoderTest {
         @Test
         @DisplayName("여행지가 비면 한 번도 부르지 않는다 — 접두사가 없으면 캐스케이드 전체가 무의미하다")
         void skipsEverythingWhenLocationIsBlank() {
-            GeocodeResult result = areaGeocoder.geocode("   ", AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode("   ", AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.NO_RESULT);
             wireMock.verify(0, getRequestedFor(urlPathEqualTo(SEARCH_PATH)));
@@ -187,7 +188,7 @@ class AreaGeocoderTest {
             stubQuery(ANCHOR_QUERY, document("전혀다른가게", "127.0", "37.5"));
             stubQuery(AREA_QUERY, document("황리단길", "129.21", "35.83"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.FALLBACK_AREA);
             assertThat(result.longitude()).isEqualTo(129.21);
@@ -200,7 +201,7 @@ class AreaGeocoderTest {
             // 그러면 TourAPI가 가장 필요한 무인지 지역에서 마지막 안전망이 먼저 끊어진다.
             stubQuery("순천시", document("순천만국가정원", "127.50", "34.94"));
 
-            GeocodeResult result = areaGeocoder.geocode("순천시", null, null);
+            GeocodeResult result = areaGeocoder.geocode("순천시", null, null).block();
 
             assertThat(result.outcome()).isEqualTo(GeocodeOutcome.FALLBACK_LOCATION);
             assertThat(result.latitude()).isEqualTo(34.94);
@@ -218,7 +219,7 @@ class AreaGeocoderTest {
             stubQuery(ANCHOR_QUERY, document("대릉원", "", "notanumber"));
             stubQuery(AREA_QUERY, document("황리단길", "129.21", "35.83"));
 
-            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR);
+            GeocodeResult result = areaGeocoder.geocode(LOCATION, AREA, ANCHOR).block();
 
             assertThat(result.outcome())
                 .as("카카오는 멀쩡하므로 FAILED가 아니다")

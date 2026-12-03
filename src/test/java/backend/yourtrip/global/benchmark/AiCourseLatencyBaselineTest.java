@@ -189,11 +189,9 @@ class AiCourseLatencyBaselineTest {
             KakaoConfig.buildKakaoWebClient("https://dapi.kakao.com", kakaoKey));
 
         // 운영 배선을 그대로 쓴다 — PipelineBenchmarkWiring javadoc "실행기는 운영 것을 쓴다" 참고.
-        AsyncConfig asyncConfig = new AsyncConfig();
         ThreadPoolTaskExecutor agentExecutor = AsyncConfig.agentExecutorFor(LIMITS.maxConcurrentCalls());
-        ThreadPoolTaskExecutor groundingExecutor = asyncConfig.placeGroundingExecutor();
         AiCoursePipeline pipeline = PipelineBenchmarkWiring.pipeline(registry, kakaoClient,
-            agentExecutor, groundingExecutor,
+            agentExecutor,
             new PipelineBenchmarkWiring.ApiKeys(openAiKey, naverId, naverSecret, tourKey), LIMITS);
 
         System.out.printf("%n=== LLM 호출 경로 기준선: 요청 %d~%d (%d건), 여행 %d일 ===%n",
@@ -221,7 +219,6 @@ class AiCourseLatencyBaselineTest {
                 report(rows, runTag);
             }
             agentExecutor.shutdown();
-            groundingExecutor.shutdown();
         }
 
         assertThat(rows).as("측정된 요청이 하나도 없다 — 키나 네트워크를 확인하라").isNotEmpty();

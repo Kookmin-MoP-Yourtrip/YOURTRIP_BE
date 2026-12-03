@@ -25,6 +25,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import reactor.core.publisher.Mono;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("NaverLocalSeedSource — 시더 응답을 후보로 (ROADMAP 5-8)")
@@ -134,12 +135,12 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("조립한 쿼리를 그대로 클라이언트에 넘긴다")
         void passesQueryToClient() {
-            when(naverLocalClient.search(anyString(), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
+            when(naverLocalClient.searchMono(anyString(), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
 
-            source.fetch("황리단길", List.of(), SlotType.CAFE, StyleTag.ROOFTOP, null, null);
+            source.fetch("황리단길", List.of(), SlotType.CAFE, StyleTag.ROOFTOP, null, null).block();
 
-            verify(naverLocalClient).search(eq("황리단길 루프탑 카페"), eq(NaverLocalClient.MAX_DISPLAY));
+            verify(naverLocalClient).searchMono(eq("황리단길 루프탑 카페"), eq(NaverLocalClient.MAX_DISPLAY));
         }
     }
 
@@ -150,11 +151,11 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("시드 순위·출처·modifier 힌트를 실어 후보로 만든다")
         void mapsSeedFields() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Found(List.of(place("커피플레이스", 35.83, 129.21, 1))));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Found(List.of(place("커피플레이스", 35.83, 129.21, 1)))));
 
             CandidateBatch batch =
-                source.fetch("황리단길", List.of(), SlotType.CAFE, StyleTag.ROOFTOP, null, null);
+                source.fetch("황리단길", List.of(), SlotType.CAFE, StyleTag.ROOFTOP, null, null).block();
 
             assertThat(batch.outcome()).isEqualTo(CandidateOutcome.HIT);
             PlaceCandidate candidate = batch.candidates().get(0);
@@ -168,11 +169,11 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("기본 쿼리 후보에는 스타일 표식이 붙지 않는다")
         void basicQueryHasNoStyleMark() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Found(List.of(place("커피플레이스", 35.83, 129.21, 1))));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Found(List.of(place("커피플레이스", 35.83, 129.21, 1)))));
 
             PlaceCandidate candidate =
-                source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).candidates().get(0);
+                source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block().candidates().get(0);
 
             assertThat(candidate.matchedModifier()).isNull();
             assertThat(candidate.styleTags()).isEmpty();
@@ -181,12 +182,12 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("좌표 없는 항목은 후보가 되지 못한다 — 거르는 책임이 소스에 있다")
         void dropsPlacesWithoutCoordinates() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
                     place("좌표없음", null, null, 1),
-                    place("커피플레이스", 35.83, 129.21, 2))));
+                    place("커피플레이스", 35.83, 129.21, 2)))));
 
-            CandidateBatch batch = source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null);
+            CandidateBatch batch = source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block();
 
             assertThat(batch.candidates()).extracting(PlaceCandidate::name)
                 .containsExactly("커피플레이스");
@@ -195,22 +196,22 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("좌표 있는 항목이 하나도 없으면 EMPTY 다 — 실패가 아니다")
         void allDroppedBecomesEmpty() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Found(List.of(place("좌표없음", null, null, 1))));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Found(List.of(place("좌표없음", null, null, 1)))));
 
-            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).outcome())
+            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block().outcome())
                 .isEqualTo(CandidateOutcome.EMPTY);
         }
 
         @Test
         @DisplayName("anchor 좌표가 있으면 거리를 채운다")
         void fillsDistanceWhenAnchorKnown() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(
-                    List.of(place("커피플레이스", ANCHOR_LAT, ANCHOR_LON, 1))));
+                    List.of(place("커피플레이스", ANCHOR_LAT, ANCHOR_LON, 1)))));
 
             PlaceCandidate candidate = source
-                .fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON)
+                .fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON).block()
                 .candidates().get(0);
 
             assertThat(candidate.distanceKm()).isNotNull().isCloseTo(0.0, within(0.001));
@@ -221,13 +222,13 @@ class NaverLocalSeedSourceTest {
         void dropsCategoryMismatch() {
             // 카페를 물었는데 국밥집이 왔다. 풀에 넣으면 Curator 입력 토큰만 먹고,
             // 골라지면 "카페 자리에 국밥집"이 된다.
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
                     new NaverPlace("황남국밥", "음식점>한식>국밥", "경북 경주시 포석로 1", "", "",
                         35.83, 129.21, 1),
-                    place("커피플레이스", 35.83, 129.21, 2))));
+                    place("커피플레이스", 35.83, 129.21, 2)))));
 
-            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).candidates())
+            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block().candidates())
                 .extracting(PlaceCandidate::name).containsExactly("커피플레이스");
         }
 
@@ -236,35 +237,35 @@ class NaverLocalSeedSourceTest {
         void passesUnmappedCategory() {
             // 주유소는 사전 어느 규칙에도 걸리지 않는다. 모르는 것을 불일치로 취급하면
             // 실존하는 장소가 이유 없이 탈락한다(4-4의 "통과시키되 표시한다").
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
                     new NaverPlace("경주주유소", "자동차>주유소", "경북 경주시 포석로 1", "", "",
-                        35.83, 129.21, 1))));
+                        35.83, 129.21, 1)))));
 
-            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).candidates())
+            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block().candidates())
                 .hasSize(1);
         }
 
         @Test
         @DisplayName("anchor 좌표가 없으면 거리를 비운다 — 모르는 것을 0으로 적지 않는다")
         void leavesDistanceNullWithoutAnchor() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Found(List.of(place("커피플레이스", 35.83, 129.21, 1))));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Found(List.of(place("커피플레이스", 35.83, 129.21, 1)))));
 
-            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null)
+            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block()
                 .candidates().get(0).distanceKm()).isNull();
         }
 
         @Test
         @DisplayName("권역에서 상한을 넘게 떨어진 후보는 탈락한다 (이슈 #134)")
         void dropsPlacesTooFarFromAnchor() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
                     place("목포 어딘가", FAR_LAT, ANCHOR_LON, 1),
-                    place("커피플레이스", NEAR_LAT, ANCHOR_LON, 2))));
+                    place("커피플레이스", NEAR_LAT, ANCHOR_LON, 2)))));
 
             CandidateBatch batch =
-                source.fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON);
+                source.fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON).block();
 
             assertThat(batch.candidates()).extracting(PlaceCandidate::name)
                 .containsExactly("커피플레이스");
@@ -273,32 +274,32 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("전부 권역 밖이면 EMPTY 다 — 실패가 아니다")
         void allTooFarBecomesEmpty() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Found(List.of(place("목포 어딘가", FAR_LAT, ANCHOR_LON, 1))));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Found(List.of(place("목포 어딘가", FAR_LAT, ANCHOR_LON, 1)))));
 
             assertThat(source
-                .fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON)
+                .fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON).block()
                 .outcome()).isEqualTo(CandidateOutcome.EMPTY);
         }
 
         @Test
         @DisplayName("넓은 권역의 정상 후보는 자르지 않는다 — 제주 실측 35.76km 가 살아야 한다")
         void keepsWideRegionCandidate() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Found(List.of(place("먼 카페", WIDE_LAT, ANCHOR_LON, 1))));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Found(List.of(place("먼 카페", WIDE_LAT, ANCHOR_LON, 1)))));
 
             assertThat(source
-                .fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON)
+                .fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON).block()
                 .candidates()).extracting(PlaceCandidate::name).containsExactly("먼 카페");
         }
 
         @Test
         @DisplayName("anchor 좌표가 없으면 먼 후보도 살린다 — 모르는 것을 이탈로 판정하지 않는다")
         void keepsFarPlaceWhenAnchorUnknown() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Found(List.of(place("목포 어딘가", FAR_LAT, ANCHOR_LON, 1))));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Found(List.of(place("목포 어딘가", FAR_LAT, ANCHOR_LON, 1)))));
 
-            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null)
+            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block()
                 .candidates()).hasSize(1);
         }
 
@@ -324,20 +325,20 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("0건은 EMPTY — 그 지역·슬롯의 데이터가 얇다는 신호다")
         void emptyResult() {
-            when(naverLocalClient.search(anyString(), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
+            when(naverLocalClient.searchMono(anyString(), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
 
-            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).outcome())
+            assertThat(source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block().outcome())
                 .isEqualTo(CandidateOutcome.EMPTY);
         }
 
         @Test
         @DisplayName("쿼터 초과는 FAILED 로 사유까지 남긴다 — EMPTY 와 뭉치면 지표가 오염된다")
         void quotaExceeded() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
-                new NaverLocalResult.Failed(ApiFailureCause.QUOTA_EXCEEDED, "429"));
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
+                new NaverLocalResult.Failed(ApiFailureCause.QUOTA_EXCEEDED, "429")));
 
-            CandidateBatch batch = source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null);
+            CandidateBatch batch = source.fetch("황리단길", List.of(), SlotType.CAFE, null, null, null).block();
 
             assertThat(batch.outcome()).isEqualTo(CandidateOutcome.FAILED);
             assertThat(batch.cause()).isEqualTo(ApiFailureCause.QUOTA_EXCEEDED);
@@ -351,56 +352,56 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("권역명이 결과를 주면 다시 묻지 않는다")
         void doesNotRetryWhenFound() {
-            when(naverLocalClient.search(eq("황리단길 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    place("카페 A", 35.83, 129.21, 1))));
+            when(naverLocalClient.searchMono(eq("황리단길 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    place("카페 A", 35.83, 129.21, 1)))));
 
-            source.fetch("황리단길·대릉원 일대", List.of(cityRung("경주")), SlotType.CAFE, null, null, null);
+            source.fetch("황리단길·대릉원 일대", List.of(cityRung("경주")), SlotType.CAFE, null, null, null).block();
 
-            verify(naverLocalClient, never()).search(eq("경주 카페"), anyInt());
+            verify(naverLocalClient, never()).searchMono(eq("경주 카페"), anyInt());
         }
 
         @Test
         @DisplayName("modifier 쿼리는 다시 묻지 않는다 — 기본이 0건이면 그쪽도 0건일 가능성이 높다")
         void doesNotRetryModifierQuery() {
-            when(naverLocalClient.search(anyString(), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
+            when(naverLocalClient.searchMono(anyString(), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
 
-            source.fetch("송산리고분군 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, StyleTag.ROOFTOP, null, null);
+            source.fetch("송산리고분군 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, StyleTag.ROOFTOP, null, null).block();
 
-            verify(naverLocalClient).search(eq("송산리고분군 루프탑 카페"), anyInt());
-            verify(naverLocalClient, never()).search(eq("공주 루프탑 카페"), anyInt());
+            verify(naverLocalClient).searchMono(eq("송산리고분군 루프탑 카페"), anyInt());
+            verify(naverLocalClient, never()).searchMono(eq("공주 루프탑 카페"), anyInt());
         }
 
         @Test
         @DisplayName("호출 실패에는 다시 묻지 않는다 — '없더라'와 '못 물었다'는 다른 사건이다")
         void doesNotRetryOnFailure() {
-            when(naverLocalClient.search(anyString(), anyInt()))
-                .thenReturn(new NaverLocalResult.Failed(ApiFailureCause.QUOTA_EXCEEDED, "429"));
+            when(naverLocalClient.searchMono(anyString(), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Failed(ApiFailureCause.QUOTA_EXCEEDED, "429")));
 
             CandidateBatch batch =
-                source.fetch("송산리고분군 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null);
+                source.fetch("송산리고분군 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null).block();
 
             assertThat(batch.outcome()).isEqualTo(CandidateOutcome.FAILED);
-            verify(naverLocalClient).search(eq("송산리고분군 카페"), anyInt());
-            verify(naverLocalClient, never()).search(eq("공주 카페"), anyInt());
+            verify(naverLocalClient).searchMono(eq("송산리고분군 카페"), anyInt());
+            verify(naverLocalClient, never()).searchMono(eq("공주 카페"), anyInt());
         }
 
         @Test
         @DisplayName("업종 불일치로 전멸한 경우도 다시 묻는다 — 풀 입장에서는 0건인 것이 같다")
         void retriesWhenEveryPlaceIsFilteredOut() {
-            when(naverLocalClient.search(eq("송산리고분군 맛집"), anyInt()))
+            when(naverLocalClient.searchMono(eq("송산리고분군 맛집"), anyInt()))
                 // 5건이 왔지만 분류가 카페라 MEAL 슬롯에서 전부 탈락한다.
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    place("카페 A", 36.45, 127.12, 1))));
-            when(naverLocalClient.search(eq("무령왕릉 맛집"), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
-            when(naverLocalClient.search(eq("공주 맛집"), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    place("카페 A", 36.45, 127.12, 1)))));
+            when(naverLocalClient.searchMono(eq("무령왕릉 맛집"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
+            when(naverLocalClient.searchMono(eq("공주 맛집"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
 
-            source.fetch("송산리고분군 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.MEAL, null, null, null);
+            source.fetch("송산리고분군 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.MEAL, null, null, null).block();
 
-            verify(naverLocalClient).search(eq("공주 맛집"), anyInt());
+            verify(naverLocalClient).searchMono(eq("공주 맛집"), anyInt());
         }
 
         /**
@@ -416,36 +417,36 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("area 가 3건에 못 미치면 anchor 로 더 모은다")
         void fillsThinSlotFromAnchor() {
-            when(naverLocalClient.search(eq("송산리고분군 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    place("고분군 카페", 36.46, 127.11, 1))));
-            when(naverLocalClient.search(eq("무령왕릉 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
+            when(naverLocalClient.searchMono(eq("송산리고분군 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    place("고분군 카페", 36.46, 127.11, 1)))));
+            when(naverLocalClient.searchMono(eq("무령왕릉 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
                     place("루치아의 뜰", 36.45, 127.12, 1),
-                    place("커피인터뷰", 36.44, 127.13, 2))));
+                    place("커피인터뷰", 36.44, 127.13, 2)))));
 
             CandidateBatch batch = source.fetch("송산리고분군·박물관 일대",
-                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null);
+                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null).block();
 
             assertThat(batch.candidates()).extracting(PlaceCandidate::name)
                 .containsExactly("고분군 카페", "루치아의 뜰", "커피인터뷰");
-            verify(naverLocalClient, never()).search(eq("공주 카페"), anyInt());
+            verify(naverLocalClient, never()).searchMono(eq("공주 카페"), anyInt());
         }
 
         @Test
         @DisplayName("area 가 이미 3건이면 anchor 를 부르지 않는다")
         void leavesFullSlotAlone() {
-            when(naverLocalClient.search(eq("황리단길 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
+            when(naverLocalClient.searchMono(eq("황리단길 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
                     place("카페 A", 35.83, 129.21, 1),
                     place("카페 B", 35.84, 129.22, 2),
-                    place("카페 C", 35.85, 129.23, 3))));
+                    place("카페 C", 35.85, 129.23, 3)))));
 
             source.fetch("황리단길·대릉원 일대",
-                List.of(anchorRung("대릉원"), cityRung("경주")), SlotType.CAFE, null, null, null);
+                List.of(anchorRung("대릉원"), cityRung("경주")), SlotType.CAFE, null, null, null).block();
 
-            verify(naverLocalClient).search(eq("황리단길 카페"), anyInt());
-            verify(naverLocalClient, times(1)).search(anyString(), anyInt());
+            verify(naverLocalClient).searchMono(eq("황리단길 카페"), anyInt());
+            verify(naverLocalClient, times(1)).searchMono(anyString(), anyInt());
         }
 
         /**
@@ -456,33 +457,33 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("anchor 까지 모아도 3건이 안 되면 location 으로는 채우지 않는다")
         void doesNotFillFromLocation() {
-            when(naverLocalClient.search(eq("송산리고분군 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    place("고분군 카페", 36.46, 127.11, 1))));
-            when(naverLocalClient.search(eq("무령왕릉 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    place("루치아의 뜰", 36.45, 127.12, 1))));
+            when(naverLocalClient.searchMono(eq("송산리고분군 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    place("고분군 카페", 36.46, 127.11, 1)))));
+            when(naverLocalClient.searchMono(eq("무령왕릉 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    place("루치아의 뜰", 36.45, 127.12, 1)))));
 
             CandidateBatch batch = source.fetch("송산리고분군·박물관 일대",
-                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null);
+                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null).block();
 
             assertThat(batch.candidates()).hasSize(2);
-            verify(naverLocalClient, never()).search(eq("공주 카페"), anyInt());
+            verify(naverLocalClient, never()).searchMono(eq("공주 카페"), anyInt());
         }
 
         @Test
         @DisplayName("겹치는 장소는 합치고 seedRank 는 가까운 질의의 것이 남는다")
         void keepsSeedRankOfTheNarrowerQuery() {
-            when(naverLocalClient.search(eq("송산리고분군 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    place("루치아의 뜰", 36.45, 127.12, 1))));
-            when(naverLocalClient.search(eq("무령왕릉 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
+            when(naverLocalClient.searchMono(eq("송산리고분군 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    place("루치아의 뜰", 36.45, 127.12, 1)))));
+            when(naverLocalClient.searchMono(eq("무령왕릉 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
                     place("루치아의 뜰", 36.45, 127.12, 4),
-                    place("커피인터뷰", 36.44, 127.13, 5))));
+                    place("커피인터뷰", 36.44, 127.13, 5)))));
 
             CandidateBatch batch = source.fetch("송산리고분군·박물관 일대",
-                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null);
+                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null).block();
 
             assertThat(batch.candidates()).extracting(PlaceCandidate::name)
                 .containsExactly("루치아의 뜰", "커피인터뷰");
@@ -496,33 +497,33 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("area 가 0건이면 location 보다 anchor 를 먼저 물어본다")
         void triesAnchorBeforeLocation() {
-            when(naverLocalClient.search(eq("송산리고분군 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
-            when(naverLocalClient.search(eq("무령왕릉 카페"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    place("루치아의 뜰", 36.45, 127.12, 1))));
+            when(naverLocalClient.searchMono(eq("송산리고분군 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
+            when(naverLocalClient.searchMono(eq("무령왕릉 카페"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    place("루치아의 뜰", 36.45, 127.12, 1)))));
 
             CandidateBatch batch = source.fetch("송산리고분군·박물관 일대",
-                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null);
+                List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null).block();
 
             assertThat(batch.candidates()).extracting(PlaceCandidate::name)
                 .containsExactly("루치아의 뜰");
-            verify(naverLocalClient, never()).search(eq("공주 카페"), anyInt());
+            verify(naverLocalClient, never()).searchMono(eq("공주 카페"), anyInt());
         }
 
         @Test
         @DisplayName("anchor 로도 0건이면 그때 location 까지 내려간다")
         void fallsThroughToLocation() {
-            when(naverLocalClient.search(eq("원도심 관광명소"), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
-            when(naverLocalClient.search(eq("순천부읍성 관광명소"), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
-            when(naverLocalClient.search(eq("순천 관광명소"), anyInt()))
-                .thenReturn(new NaverLocalResult.Found(List.of(
-                    attraction("순천만습지", 34.88, 127.50, 1))));
+            when(naverLocalClient.searchMono(eq("원도심 관광명소"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
+            when(naverLocalClient.searchMono(eq("순천부읍성 관광명소"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
+            when(naverLocalClient.searchMono(eq("순천 관광명소"), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Found(List.of(
+                    attraction("순천만습지", 34.88, 127.50, 1)))));
 
             CandidateBatch batch = source.fetch("원도심·문화의거리 일대",
-                List.of(anchorRung("순천부읍성"), cityRung("순천")), SlotType.ATTRACTION, null, null, null);
+                List.of(anchorRung("순천부읍성"), cityRung("순천")), SlotType.ATTRACTION, null, null, null).block();
 
             assertThat(batch.candidates()).extracting(PlaceCandidate::name)
                 .containsExactly("순천만습지");
@@ -535,26 +536,26 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("anchor 가 정규화 결과와 같으면 건너뛴다 — 관측상 60%가 이 경우다")
         void skipsAnchorWhenItRepeatsTheAreaQuery() {
-            when(naverLocalClient.search(anyString(), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
+            when(naverLocalClient.searchMono(anyString(), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
 
             source.fetch("안목해변·송정동 일대", List.of(anchorRung("안목해변"), cityRung("강릉")),
-                SlotType.CAFE, null, null, null);
+                SlotType.CAFE, null, null, null).block();
 
-            verify(naverLocalClient).search(eq("안목해변 카페"), anyInt());
-            verify(naverLocalClient).search(eq("강릉 카페"), anyInt());
-            verify(naverLocalClient, times(2)).search(anyString(), anyInt());
+            verify(naverLocalClient).searchMono(eq("안목해변 카페"), anyInt());
+            verify(naverLocalClient).searchMono(eq("강릉 카페"), anyInt());
+            verify(naverLocalClient, times(2)).searchMono(anyString(), anyInt());
         }
 
         @Test
         @DisplayName("정규화 결과가 이미 넓은 지명과 같으면 다시 묻지 않는다 — 같은 쿼리를 두 번 던지는 셈이다")
         void doesNotRetryWhenQueryWouldRepeat() {
-            when(naverLocalClient.search(anyString(), anyInt()))
-                .thenReturn(new NaverLocalResult.Empty());
+            when(naverLocalClient.searchMono(anyString(), anyInt()))
+                .thenReturn(Mono.just(new NaverLocalResult.Empty()));
 
-            source.fetch("공주 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null);
+            source.fetch("공주 일대", List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.CAFE, null, null, null).block();
 
-            verify(naverLocalClient).search(eq("공주 카페"), anyInt());
+            verify(naverLocalClient).searchMono(eq("공주 카페"), anyInt());
         }
 
         /**
@@ -572,35 +573,35 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("후보가 전부 권역 밖이면 anchor 로 다시 묻는다 — 이슈 #134 공주 사건")
         void retriesWhenEveryCandidateIsOutOfRegion() {
-            when(naverLocalClient.search(eq("주말농장 맛집"), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(eq("주말농장 맛집"), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
-                    restaurant("동명주말농장식당", CHILGOK_LAT, CHILGOK_LON, 1))));
-            when(naverLocalClient.search(eq("무령왕릉 맛집"), anyInt())).thenReturn(
+                    restaurant("동명주말농장식당", CHILGOK_LAT, CHILGOK_LON, 1)))));
+            when(naverLocalClient.searchMono(eq("무령왕릉 맛집"), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
-                    restaurant("곰골식당", GOMGOL_LAT, GOMGOL_LON, 1))));
+                    restaurant("곰골식당", GOMGOL_LAT, GOMGOL_LON, 1)))));
 
             CandidateBatch batch = source.fetch("주말농장 일대",
                 List.of(anchorRung("무령왕릉"), cityRung("공주")), SlotType.MEAL, null,
-                GONGJU_LAT, GONGJU_LON);
+                GONGJU_LAT, GONGJU_LON).block();
 
             assertThat(batch.candidates()).extracting(PlaceCandidate::name)
                 .containsExactly("곰골식당");
-            verify(naverLocalClient).search(eq("무령왕릉 맛집"), anyInt());
+            verify(naverLocalClient).searchMono(eq("무령왕릉 맛집"), anyInt());
         }
 
         @Test
         @DisplayName("권역 안 후보가 충분하면 anchor 를 부르지 않는다 — 필터 과발동 대조군")
         void doesNotRetryWhenNearCandidatesAreEnough() {
-            when(naverLocalClient.search(eq("황리단길 카페"), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(eq("황리단길 카페"), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
                     place("카페 A", NEAR_LAT, ANCHOR_LON, 1),
                     place("카페 B", NEAR_LAT, ANCHOR_LON, 2),
-                    place("카페 C", WIDE_LAT, ANCHOR_LON, 3))));
+                    place("카페 C", WIDE_LAT, ANCHOR_LON, 3)))));
 
             source.fetch("황리단길·대릉원 일대", List.of(anchorRung("대릉원"), cityRung("경주")),
-                SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON);
+                SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON).block();
 
-            verify(naverLocalClient, times(1)).search(anyString(), anyInt());
+            verify(naverLocalClient, times(1)).searchMono(anyString(), anyInt());
         }
     }
 
@@ -613,13 +614,13 @@ class NaverLocalSeedSourceTest {
         void countsOutOfRegionDropsAsMetric() {
             // 폴백 없는 단일 질의 경로에서만 단언한다 — 폴백이 도는 판에서는 단계마다
             // 발화하므로 호출 횟수 단언이 취약해진다.
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
                     place("멀리 1", FAR_LAT, ANCHOR_LON, 1),
                     place("멀리 2", FAR_LAT, ANCHOR_LON, 2),
-                    place("커피플레이스", NEAR_LAT, ANCHOR_LON, 3))));
+                    place("커피플레이스", NEAR_LAT, ANCHOR_LON, 3)))));
 
-            source.fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON);
+            source.fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON).block();
 
             verify(metrics).candidateDropped(AiCourseMetrics.SOURCE_NAVER_LOCAL,
                 CandidateDropReason.OUT_OF_REGION, 2);
@@ -628,12 +629,12 @@ class NaverLocalSeedSourceTest {
         @Test
         @DisplayName("기존 두 사유도 함께 센다 — 셋 중 하나만 관측 가능한 비대칭을 만들지 않는다")
         void countsExistingDropReasonsToo() {
-            when(naverLocalClient.search(anyString(), anyInt())).thenReturn(
+            when(naverLocalClient.searchMono(anyString(), anyInt())).thenReturn(Mono.just(
                 new NaverLocalResult.Found(List.of(
                     place("좌표없음", null, null, 1),
-                    restaurant("카페 자리에 한식집", ANCHOR_LAT, ANCHOR_LON, 2))));
+                    restaurant("카페 자리에 한식집", ANCHOR_LAT, ANCHOR_LON, 2)))));
 
-            source.fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON);
+            source.fetch("황리단길", List.of(), SlotType.CAFE, null, ANCHOR_LAT, ANCHOR_LON).block();
 
             verify(metrics).candidateDropped(AiCourseMetrics.SOURCE_NAVER_LOCAL,
                 CandidateDropReason.NO_COORDINATES, 1);

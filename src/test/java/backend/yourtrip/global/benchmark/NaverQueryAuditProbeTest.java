@@ -51,6 +51,8 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 /**
  * 네이버 지역검색 <b>질의 구성 감사</b> (이슈 #179). <b>OpenAI(Planner)·네이버·카카오·TourAPI를 실제로
@@ -68,9 +70,10 @@ import org.junit.jupiter.api.Test;
  * 그대로</b> 돌리고, 네이버 클라이언트와 시더를 상속해 지나가는 호출만 기록한다. 재구성하면 운영
  * 코드가 바뀔 때 감사가 다른 질의를 재게 된다.
  *
- * <p><b>실행기는 동기({@code Runnable::run})다.</b> 운영과 다른 지점이지만 여기서 재는 것은 지연이
- * 아니라 질의별 결과라 영향이 없고, 오히려 두 가지를 위해 필요하다 — ① 순차라서 429 가 섞이지 않고
- * ② 시더 호출마다 탈락 지표 증분을 그 호출에 귀속할 수 있다.
+ * <p><b>시더 호출은 한 번에 하나씩 돈다.</b> 후보 공급은 논블로킹이라 운영에서는 시더 호출이 동시에
+ * 떠 있지만, 감사({@code AuditingSeedSource.audit})를 직렬화해 순차로 만든다. 운영과 다른 지점이지만
+ * 여기서 재는 것은 지연이 아니라 질의별 결과라 영향이 없고, 오히려 두 가지를 위해 필요하다 — ① 순차라서
+ * 429 가 섞이지 않고 ② 시더 호출마다 탈락 지표 증분을 그 호출에 귀속할 수 있다.
  *
  * <h2>판정 기준 — 결과를 보기 전에 못 박는다</h2>
  * <ol>
@@ -135,10 +138,17 @@ class NaverQueryAuditProbeTest {
         }
     }
 
-    /** 지나가는 HTTP 호출을 기록한다. 결과는 그대로 돌려준다. */
+    /**
+     * 지나가는 HTTP 호출을 기록한다. 결과는 그대로 돌려준다.
+     *
+     * <p><b>{@code searchMono}를 가로챈다.</b> 시더는 논블로킹 경로({@code searchMono})로 부르고, 동기
+     * {@code search}도 그 위의 {@code block()} 래퍼라 여기 한 곳이면 두 경로가 모두 잡힌다. {@code search}만
+     * 가로채면 시더 호출이 하나도 기록되지 않는다.
+     */
     private static final class RecordingNaverClient extends NaverLocalClient {
 
-        private final List<Call> calls = new ArrayList<>();
+        // 응답 콜백은 Netty 이벤트 루프에서 기록되고 읽기는 감사 스레드가 한다.
+        private final List<Call> calls = java.util.Collections.synchronizedList(new ArrayList<>());
 
         RecordingNaverClient(String id, String secret) {
             super(NaverConfig.buildNaverWebClient("https://naverapihub.apigw.ntruss.com", id,
@@ -146,20 +156,18 @@ class NaverQueryAuditProbeTest {
         }
 
         @Override
-        public NaverLocalResult search(String query, int display) {
-            NaverLocalResult result = super.search(query, display);
-            calls.add(switch (result) {
+        public Mono<NaverLocalResult> searchMono(String query, int display) {
+            return super.searchMono(query, display).doOnNext(result -> calls.add(switch (result) {
                 case NaverLocalResult.Found found -> new Call(query, "found", found.places().size());
                 case NaverLocalResult.Empty ignored -> new Call(query, "empty", 0);
                 case NaverLocalResult.Failed failed ->
                     new Call(query, "failed:" + failed.cause(), 0);
-            });
-            return result;
+            }));
         }
     }
 
     /**
-     * 시더 호출 하나를 그 호출이 낸 HTTP 호출·탈락 증분·남은 후보와 묶는다. 동기 실행기 위에서만
+     * 시더 호출 하나를 그 호출이 낸 HTTP 호출·탈락 증분·남은 후보와 묶는다. 감사가 직렬화돼 있어야만
      * 귀속이 성립한다(클래스 설명 참고).
      */
     private static final class AuditingSeedSource extends NaverLocalSeedSource {
@@ -185,27 +193,42 @@ class NaverQueryAuditProbeTest {
             this.consumed.clear();
         }
 
-        /** 기본 질의는 스테이지가 이쪽으로 부른다(첫 응답이 꽉 찼는지가 함께 온다). */
+        /**
+         * 기본 질의는 스테이지가 이쪽으로 부른다(첫 응답이 꽉 찼는지가 함께 온다).
+         *
+         * <p>감사는 호출 전후의 클라이언트 기록을 비교하므로 질의 하나를 끝까지 기다려야 한다. 그래서
+         * 블로킹이 허용되는 스레드({@code boundedElastic})로 옮겨 기다린다 — 수식어 질의는 Netty 이벤트
+         * 루프의 콜백에서 시작되는데, 그 스레드에서 {@code block()}하면 Reactor 가 예외를 던진다.
+         */
         @Override
-        public BaseSeed fetchBase(String area, List<Fallback> fallbacks, SlotType slotType,
+        public Mono<BaseSeed> fetchBase(String area, List<Fallback> fallbacks, SlotType slotType,
             Double anchorLatitude, Double anchorLongitude) {
-            BaseSeed[] seed = new BaseSeed[1];
-            audit(area, slotType, null, () -> {
-                seed[0] = super.fetchBase(area, fallbacks, slotType, anchorLatitude,
-                    anchorLongitude);
-                return seed[0].batch();
-            });
-            return seed[0];
+            return Mono.fromCallable(() -> {
+                BaseSeed[] seed = new BaseSeed[1];
+                audit(area, slotType, null, () -> {
+                    seed[0] = super.fetchBase(area, fallbacks, slotType, anchorLatitude,
+                        anchorLongitude).block();
+                    return seed[0].batch();
+                });
+                return seed[0];
+            }).subscribeOn(Schedulers.boundedElastic());
         }
 
         @Override
-        public CandidateBatch fetch(String area, List<Fallback> fallbacks, SlotType slotType,
+        public Mono<CandidateBatch> fetch(String area, List<Fallback> fallbacks, SlotType slotType,
             StyleTag modifier, Double anchorLatitude, Double anchorLongitude) {
-            return audit(area, slotType, modifier, () -> super.fetch(area, fallbacks, slotType,
-                modifier, anchorLatitude, anchorLongitude));
+            return Mono.fromCallable(() -> audit(area, slotType, modifier,
+                    () -> super.fetch(area, fallbacks, slotType, modifier, anchorLatitude,
+                        anchorLongitude).block()))
+                .subscribeOn(Schedulers.boundedElastic());
         }
 
-        private CandidateBatch audit(String area, SlotType slotType, StyleTag modifier,
+        /**
+         * 한 번에 하나만 돈다. 감사는 공유 기록({@code client.calls}·탈락 카운터)의 전후 차이로 호출을
+         * 귀속하므로, 두 감사가 겹치면 한 행에 다른 질의의 호출·탈락이 섞인다. 논블로킹 전환 전에는 이
+         * 하네스가 동기 실행기로 돌아 저절로 순차였다.
+         */
+        private synchronized CandidateBatch audit(String area, SlotType slotType, StyleTag modifier,
             java.util.function.Supplier<CandidateBatch> call) {
             int from = client.calls.size();
             double mismatch = dropped("category_mismatch");
@@ -273,7 +296,7 @@ class NaverQueryAuditProbeTest {
             TourApiConfig.buildTourApiWebClient("https://apis.data.go.kr/B551011/KorService2"),
             tourKey));
         CandidateRetrievalStage stage = new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
-            seedSource, tourSource, metrics, Runnable::run);
+            seedSource, tourSource, metrics);
         PlannerAgent planner = PipelineBenchmarkWiring.planner(registry, openAiKey, LIMITS,
             Runnable::run);
 

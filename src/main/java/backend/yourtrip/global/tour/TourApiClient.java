@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.publisher.Mono;
 
 /**
  * 한국관광공사 TourAPI 클라이언트 (ROADMAP 4-7). 관광 슬롯의 <b>커버리지와 분류</b> 축을 맡는다.
@@ -66,73 +67,92 @@ public class TourApiClient {
     }
 
     /**
-     * 좌표 주변의 관광 항목을 거리순으로 가져온다.
+     * 좌표 주변의 관광 항목을 호출 스레드에서 기다려 받는다. 실호출 프로브·벤치마크용이다.
+     * 운영 경로는 {@link #searchMono}를 쓴다.
+     */
+    public TourApiResult search(double latitude, double longitude, int contentTypeId,
+        int numOfRows) {
+        return searchMono(latitude, longitude, contentTypeId, numOfRows).block();
+    }
+
+    /**
+     * 좌표 주변의 관광 항목을 거리순으로 가져온다. 구독해야 호출이 나가고 스레드를 쥐지 않는다.
+     *
+     * <p>타임아웃은 TourApiConfig의 HttpClient(connect 2초 / response 3초)가 담당한다.
      *
      * @param latitude      WGS84 위도. 요청 파라미터 이름은 {@code mapY}다
      * @param longitude     WGS84 경도. 요청 파라미터 이름은 {@code mapX}다
      * @param contentTypeId {@link #CONTENT_TYPE_ATTRACTION} 등
      * @param numOfRows     최대 {@link #MAX_ROWS}로 잘린다
-     * @return 실패해도 예외를 던지지 않는다(fail-open)
+     * @return 오류 신호를 내지 않는다. 실패는 {@link TourApiResult.Failed} 값이다(fail-open)
      */
-    public TourApiResult search(double latitude, double longitude, int contentTypeId,
+    public Mono<TourApiResult> searchMono(double latitude, double longitude, int contentTypeId,
         int numOfRows) {
         int rows = Math.min(Math.max(numOfRows, 1), MAX_ROWS);
-        try {
-            TourApiResponse response = tourApiWebClient.get()
-                .uri(uriBuilder -> uriBuilder
-                    .path(LOCATION_BASED_PATH)
-                    // 인코딩 모드가 NONE 이라 여기 넣는 값은 그대로 URI 가 된다.
-                    // serviceKey 가 이미 퍼센트 인코딩돼 있어서 그래야 한다(TourApiConfig 참고).
-                    .queryParam("serviceKey", serviceKey)
-                    .queryParam("MobileOS", "ETC")
-                    .queryParam("MobileApp", "YOURTRIP")
-                    .queryParam("_type", "json")
-                    .queryParam("mapX", longitude)
-                    .queryParam("mapY", latitude)
-                    .queryParam("radius", RADIUS_METERS)
-                    .queryParam("contentTypeId", contentTypeId)
-                    .queryParam("arrange", ARRANGE_BY_DISTANCE)
-                    .queryParam("numOfRows", rows)
-                    .queryParam("pageNo", 1)
-                    .build())
-                .retrieve()
-                .bodyToMono(TourApiResponse.class)
-                // 타임아웃은 TourApiConfig의 HttpClient(connect 2초 / response 3초)가 담당한다.
-                // block(Duration)으로 제한하면 초과 시 IllegalStateException 이 던져져
-                // 아래 WebClientException catch 를 빠져나간다(카카오에서 실제로 겪은 결함이다).
-                .block();
+        // defer: URI 조립 중의 동기 예외도 아래 onErrorResume 의 분류를 타게 한다(KakaoLocalClient.lookup 참고).
+        return Mono.defer(() -> tourApiWebClient.get()
+            .uri(uriBuilder -> uriBuilder
+                .path(LOCATION_BASED_PATH)
+                // 인코딩 모드가 NONE 이라 여기 넣는 값은 그대로 URI 가 된다.
+                // serviceKey 가 이미 퍼센트 인코딩돼 있어서 그래야 한다(TourApiConfig 참고).
+                .queryParam("serviceKey", serviceKey)
+                .queryParam("MobileOS", "ETC")
+                .queryParam("MobileApp", "YOURTRIP")
+                .queryParam("_type", "json")
+                .queryParam("mapX", longitude)
+                .queryParam("mapY", latitude)
+                .queryParam("radius", RADIUS_METERS)
+                .queryParam("contentTypeId", contentTypeId)
+                .queryParam("arrange", ARRANGE_BY_DISTANCE)
+                .queryParam("numOfRows", rows)
+                .queryParam("pageNo", 1)
+                .build())
+            .retrieve()
+            .bodyToMono(TourApiResponse.class))
+            .map(response -> toResult(response, latitude, longitude, contentTypeId))
+            // 본문이 비면 동기 시절 block() 이 null 을 돌려주던 경우와 같게 0건으로 처리한다.
+            .switchIfEmpty(Mono.fromSupplier(
+                () -> toResult(null, latitude, longitude, contentTypeId)))
+            .onErrorResume(e -> Mono.just(failure(e, latitude, longitude)));
+    }
 
-            Header header = header(response);
-            if (header != null && !header.isOk()) {
-                // HTTP 200인데 본문이 실패인 경우. 상태코드만 봤다면 성공으로 읽었을 응답이다.
-                ApiFailureCause cause = classifyBody(header.resultCode(), header.resultMsg());
-                log.warn("TourAPI 본문 오류({}): resultCode={}, resultMsg={}",
-                    cause, header.resultCode(), header.resultMsg());
-                return new TourApiResult.Failed(cause,
-                    header.resultCode() + " " + header.resultMsg());
-            }
+    private static TourApiResult toResult(TourApiResponse response, double latitude,
+        double longitude, int contentTypeId) {
+        Header header = header(response);
+        if (header != null && !header.isOk()) {
+            // HTTP 200인데 본문이 실패인 경우. 상태코드만 봤다면 성공으로 읽었을 응답이다.
+            ApiFailureCause cause = classifyBody(header.resultCode(), header.resultMsg());
+            log.warn("TourAPI 본문 오류({}): resultCode={}, resultMsg={}",
+                cause, header.resultCode(), header.resultMsg());
+            return new TourApiResult.Failed(cause,
+                header.resultCode() + " " + header.resultMsg());
+        }
 
-            List<TourPlace> places = TourPlaceMapper.toPlaces(response);
-            if (places.isEmpty()) {
-                log.debug("TourAPI 결과 0건: lat={}, lon={}, contentTypeId={}",
-                    latitude, longitude, contentTypeId);
-            }
-            return TourApiResult.of(places);
-        } catch (WebClientResponseException e) {
-            ApiFailureCause cause = classifyStatus(e);
+        List<TourPlace> places = TourPlaceMapper.toPlaces(response);
+        if (places.isEmpty()) {
+            log.debug("TourAPI 결과 0건: lat={}, lon={}, contentTypeId={}",
+                latitude, longitude, contentTypeId);
+        }
+        return TourApiResult.of(places);
+    }
+
+    /** 동기 시절 catch 세 갈래를 그대로 옮긴 분류다. 하위 타입부터 본다. */
+    private static TourApiResult failure(Throwable e, double latitude, double longitude) {
+        if (e instanceof WebClientResponseException response) {
+            ApiFailureCause cause = classifyStatus(response);
             log.warn("TourAPI 호출 실패({}): status={}, body={}",
-                cause, e.getStatusCode(), e.getResponseBodyAsString());
-            return new TourApiResult.Failed(cause, e.getStatusCode().toString());
-        } catch (WebClientException e) {
+                cause, response.getStatusCode(), response.getResponseBodyAsString());
+            return new TourApiResult.Failed(cause, response.getStatusCode().toString());
+        }
+        if (e instanceof WebClientException) {
             log.warn("TourAPI 전송 실패: lat={}, lon={}, error={}",
                 latitude, longitude, e.getMessage());
             return new TourApiResult.Failed(ApiFailureCause.TRANSPORT_ERROR, e.getMessage());
-        } catch (RuntimeException e) {
-            // 200인데 본문이 스키마와 다른 경우. 후보 공급이 죽어도 코스는 살아야 한다.
-            log.warn("TourAPI 응답 해석 실패: lat={}, lon={}, error={}",
-                latitude, longitude, e.getMessage());
-            return new TourApiResult.Failed(ApiFailureCause.MALFORMED, e.getMessage());
         }
+        // 200인데 본문이 스키마와 다른 경우. 후보 공급이 죽어도 코스는 살아야 한다.
+        log.warn("TourAPI 응답 해석 실패: lat={}, lon={}, error={}",
+            latitude, longitude, e.getMessage());
+        return new TourApiResult.Failed(ApiFailureCause.MALFORMED, e.getMessage());
     }
 
     private static Header header(TourApiResponse response) {

@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.core.publisher.Mono;
 
 @Component
 @RequiredArgsConstructor
@@ -23,6 +24,18 @@ public class KakaoLocalClient {
     private final WebClient kakaoWebClient;
 
     public KakaoSearchResponse searchPlace(String keyword, int size) {
+        return searchPlaceMono(keyword, size).block();
+    }
+
+    /**
+     * 키워드 검색 원응답. 본문이 비면 값 없이 끝난다.
+     *
+     * <p>타임아웃은 KakaoConfig의 HttpClient(connect 2초 / response 3초)가 담당한다. 여기서
+     * {@code timeout}을 따로 걸지 않는다 — 시간 제한을 두 군데서 정하면 어느 쪽이 먼저 끊었는지에 따라
+     * 실패 분류가 갈린다(동기 시절 {@code block(Duration)}이 IllegalStateException 으로 분류를
+     * 빠져나간 전례).
+     */
+    public Mono<KakaoSearchResponse> searchPlaceMono(String keyword, int size) {
         return kakaoWebClient.get()
             .uri(uriBuilder -> uriBuilder
                 .path("/v2/local/search/keyword.json")
@@ -30,12 +43,7 @@ public class KakaoLocalClient {
                 .queryParam("size", size)
                 .build())
             .retrieve()
-            .bodyToMono(KakaoSearchResponse.class)
-            // 타임아웃은 KakaoConfig의 HttpClient(connect 2초 / response 3초)가 담당한다.
-            // block(Duration)으로 제한하면 초과 시 IllegalStateException이 던져져
-            // 아래 lookup()의 catch를 빠져나가지만, HttpClient가 끊으면
-            // WebClientRequestException으로 올라와 정상적으로 잡힌다.
-            .block();
+            .bodyToMono(KakaoSearchResponse.class);
     }
 
     /**
@@ -52,6 +60,14 @@ public class KakaoLocalClient {
      * @param placeLocation 앞에 붙일 지역 접두사. 비어 있으면 {@code placeName}만으로 검색한다
      */
     public PlaceLookup lookupBestPlace(String placeName, String placeLocation) {
+        return lookupBestPlaceMono(placeName, placeLocation).block();
+    }
+
+    /**
+     * {@link #lookupBestPlace}의 논블로킹판. 그라운딩 단계가 장소 수만큼 동시에 던질 때 쓴다 —
+     * 호출 하나가 스레드를 쥐지 않으므로 동시 호출 수가 풀 크기에 묶이지 않는다.
+     */
+    public Mono<PlaceLookup> lookupBestPlaceMono(String placeName, String placeLocation) {
         return lookup(buildKeyword(placeName, placeLocation), docs -> docs.stream()
             // 이름이 일치하는 후보만 남긴 뒤 그중 점수가 가장 높은 장소를 고른다.
             // 필터가 max()보다 앞에 있어야 한다 — 순서가 반대면 이름이 전혀 안 맞는 후보가
@@ -113,6 +129,11 @@ public class KakaoLocalClient {
      * 카카오 자신의 관련도 순위가 가장 나은 신호다.
      */
     public PlaceLookup lookupFirstPlace(String keyword) {
+        return lookupFirstPlaceMono(keyword).block();
+    }
+
+    /** {@link #lookupFirstPlace}의 논블로킹판. 지오코딩 캐스케이드의 마지막 단계가 쓴다. */
+    public Mono<PlaceLookup> lookupFirstPlaceMono(String keyword) {
         return lookup(keyword == null ? "" : keyword.strip(),
             docs -> Optional.of(docs.get(0)));
     }
@@ -121,50 +142,60 @@ public class KakaoLocalClient {
      * 검색 1회 + 후보 선택. 두 공개 메서드가 <b>선택 규칙만</b> 다르고 나머지를 공유한다 —
      * 장애 처리가 두 벌이 되면 한쪽에만 고쳐지는 날이 온다.
      */
-    private PlaceLookup lookup(String keyword, Function<List<Document>, Optional<Document>> pick) {
+    private Mono<PlaceLookup> lookup(String keyword,
+        Function<List<Document>, Optional<Document>> pick) {
         if (keyword.isBlank()) {
             // 물어볼 말이 없으면 호출하지 않는다. 캐스케이드에서 anchor 가 비는 경우가 실제로 있다
             // (6-3이 "anchor 가 비면 area 텍스트로 대체"한다고 적어 둔 그 경로다).
+            return Mono.just(new PlaceLookup.NoResult());
+        }
+
+        // defer 로 감싸는 이유: WebClient 는 .uri(...) 에서 URI 를 바로 조립한다. 장소명에 {branch} 같은
+        // 중괄호가 있으면 템플릿 변수로 읽혀 그 자리에서 IllegalArgumentException 이 던져지는데, 감싸지
+        // 않으면 아래 onErrorResume 을 거치지 않고 호출자(그라운딩 스트림)까지 새어 나간다. 동기 시절에는
+        // catch(RuntimeException)이 같은 입력을 MALFORMED 로 받아 그 후보만 탈락시켰다.
+        return Mono.defer(() -> searchPlaceMono(keyword, 5)) //최대 5개의 후보 장소 가져오기
+            .map(response -> pickFrom(response, pick))
+            // 200인데 본문이 비어 온 경우. MALFORMED로 볼 여지도 있으나 무결과로 둔다 —
+            // "물어봤는데 아무것도 없었다"에 가깝지 "물어보지 못했다"가 아니기 때문이다.
+            .defaultIfEmpty(new PlaceLookup.NoResult())
+            .onErrorResume(e -> Mono.just(failure(e)));
+    }
+
+    private static PlaceLookup pickFrom(KakaoSearchResponse response,
+        Function<List<Document>, Optional<Document>> pick) {
+        List<Document> docs = response.documents();
+        if (docs == null || docs.isEmpty()) { //적절한 장소가 검색되지 않으면 무결과
             return new PlaceLookup.NoResult();
         }
 
-        try {
-            KakaoSearchResponse response = searchPlace(keyword, 5); //최대 5개의 후보 장소 가져오기
+        // 여기까지 왔다면 문서는 있었다. 그런데도 picker 가 아무것도 못 고르면 그건
+        // "카카오에 없다"가 아니라 "우리가 이름 게이트로 걸렀다"는 뜻이다 — 세탁 위험
+        // 구간이라 순수 환각과 갈라 기록한다(5-6).
+        return pick.apply(docs)
+            .<PlaceLookup>map(PlaceLookup.Found::new)
+            .orElseGet(() -> new PlaceLookup.NameMismatch(docs.get(0).place_name()));
+    }
 
-            if (response == null) {
-                // 200인데 본문이 비어 온 경우. MALFORMED로 볼 여지도 있으나 무결과로 둔다 —
-                // "물어봤는데 아무것도 없었다"에 가깝지 "물어보지 못했다"가 아니기 때문이다.
-                return new PlaceLookup.NoResult();
-            }
-
-            List<Document> docs = response.documents();
-            if (docs == null || docs.isEmpty()) { //적절한 장소가 검색되지 않으면 무결과
-                return new PlaceLookup.NoResult();
-            }
-
-            // 여기까지 왔다면 문서는 있었다. 그런데도 picker 가 아무것도 못 고르면 그건
-            // "카카오에 없다"가 아니라 "우리가 이름 게이트로 걸렀다"는 뜻이다 — 세탁 위험
-            // 구간이라 순수 환각과 갈라 기록한다(5-6).
-            return pick.apply(docs)
-                .<PlaceLookup>map(PlaceLookup.Found::new)
-                .orElseGet(() -> new PlaceLookup.NameMismatch(docs.get(0).place_name()));
-        } catch (WebClientResponseException e) {
-            ApiFailureCause cause = classify(e);
-            log.error("Kakao search API error({}): {} - {}", cause, e.getStatusCode(),
-                e.getResponseBodyAsString());
-            return new PlaceLookup.Failed(cause, e.getStatusCode().toString());
-        } catch (WebClientException e) {
+    /** 동기 시절 catch 세 갈래를 그대로 옮긴 분류다. 하위 타입부터 본다. */
+    private static PlaceLookup failure(Throwable e) {
+        if (e instanceof WebClientResponseException response) {
+            ApiFailureCause cause = classify(response);
+            log.error("Kakao search API error({}): {} - {}", cause, response.getStatusCode(),
+                response.getResponseBodyAsString());
+            return new PlaceLookup.Failed(cause, response.getStatusCode().toString());
+        }
+        if (e instanceof WebClientException) {
             // 타임아웃·커넥션 실패·풀 고갈은 WebClientResponseException이 아니라
             // WebClientRequestException으로 올라온다. 이걸 잡지 않으면 GlobalExceptionHandler에
             // 핸들러가 없어 원시 500이 나간다.
             log.error("Kakao search API request failed: {}", e.getMessage());
             return new PlaceLookup.Failed(ApiFailureCause.TRANSPORT_ERROR, e.getMessage());
-        } catch (RuntimeException e) {
-            // 200인데 본문이 스키마와 다른 경우(역직렬화 실패). 예전에는 이것만 원시 500으로
-            // 새어 나갔다 — 다른 두 실패와 같은 계약으로 맞춘다.
-            log.error("Kakao search API response parse failed: {}", e.getMessage());
-            return new PlaceLookup.Failed(ApiFailureCause.MALFORMED, e.getMessage());
         }
+        // 200인데 본문이 스키마와 다른 경우(역직렬화 실패). 예전에는 이것만 원시 500으로
+        // 새어 나갔다 — 다른 두 실패와 같은 계약으로 맞춘다.
+        log.error("Kakao search API response parse failed: {}", e.getMessage());
+        return new PlaceLookup.Failed(ApiFailureCause.MALFORMED, e.getMessage());
     }
 
     /**

@@ -113,7 +113,7 @@ class CandidateRetrievalProbeTest {
         AiCourseMetrics metrics = new AiCourseMetrics(new SimpleMeterRegistry());
         stage = new CandidateRetrievalStage(new AreaGeocoder(kakaoClient),
             new NaverLocalSeedSource(naverClient, metrics), new TourApiSource(tourClient),
-            metrics, Runnable::run);
+            metrics);
 
         ListAppender<ILoggingEvent> collapseLog = captureCollapseLog();
 

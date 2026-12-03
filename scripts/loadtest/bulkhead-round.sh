@@ -10,8 +10,9 @@
 #   5. k6 EC2 에서 회차 실행(약 15분)
 #   6. 수집 종료 → 자료 회수 → ALB CloudWatch 지표 → 집계·판정
 #
-# 사용:  bash scripts/loadtest/bulkhead-round.sh <A|B|C|D|E|F|G|H|P|V|R> <분당 도착률> <반복 번호>
+# 사용:  bash scripts/loadtest/bulkhead-round.sh <A|B|C|D|E|F|G|H|I|P|V|R> <분당 도착률> <반복 번호>
 #   R 은 AI 코스 요청 흐름 재설계(#228) — 입장 제한 없이 요청 풀 포화 시에만 429. 설계: docs/tasks/ai-course-redesign/loadtest.md
+#   I 는 R 과 같은 동작에 후보 공급 병목 진단 계측만 더한 JAR. 설계: docs/tasks/ai-course-redesign/bottleneck-diagnosis.md
 #   예:  bash scripts/loadtest/bulkhead-round.sh A 40 1      → results/ai-bulkhead/r40-A1/
 #   D 는 일수 가중 입장(#200)이다. 여행 일수를 섞으려면 DAYS_MIX 를 환경변수로 넘긴다(비우면 3일 고정):
 #        DAYS_MIX=1:20,2:20,3:20,4:20,5:20 bash scripts/loadtest/bulkhead-round.sh D 40 m1
@@ -21,10 +22,10 @@
 # 그것들은 회차가 아니라 측정 전체의 앞뒤에 한 번씩 하는 일이다(10-2·10-5절).
 set -euo pipefail
 
-ARM="${1:?A|B|C|D|E|F|G|H|P|V|R}"
+ARM="${1:?A|B|C|D|E|F|G|H|I|P|V|R}"
 RATE="${2:?분당 도착률}"
 REP="${3:?반복 번호}"
-case "$ARM" in A|B|C|D|E|F|G|H|P|V|R) ;; *) echo "arm 은 A~H·P·V·R 중 하나(C 는 비교 실험 #201, D 는 일수 가중 입장 #200, E·F·G·H·P·V 는 async-variant.md, R 은 재설계 loadtest.md)" >&2; exit 2 ;; esac
+case "$ARM" in A|B|C|D|E|F|G|H|I|P|V|R) ;; *) echo "arm 은 A~I·P·V·R 중 하나(C 는 비교 실험 #201, D 는 일수 가중 입장 #200, E·F·G·H·P·V 는 async-variant.md, R 은 재설계 loadtest.md, I 는 bottleneck-diagnosis.md)" >&2; exit 2 ;; esac
 # 본 도착의 여행 일수 분포(ai-bulkhead.js 의 DAYS_MIX). 같은 시드면 일수 순서도 같아 arm 끼리 그대로 비교된다.
 DAYS_MIX="${DAYS_MIX:-}"
 
@@ -61,6 +62,7 @@ case "$ARM" in
   D) KEY="${ARTIFACT_KEY_D:?config.env 에 ARTIFACT_KEY_D 가 없다(일수 가중 입장 #200)}" ;;
   P) KEY="${ARTIFACT_KEY_P:?config.env 에 ARTIFACT_KEY_P 가 없다(async-variant.md 3-4절)}" ;;
   R) KEY="${ARTIFACT_KEY_R:?config.env 에 ARTIFACT_KEY_R 가 없다(재설계 loadtest.md — dev 의 #228 머지 커밋 JAR)}" ;;
+  I) KEY="${ARTIFACT_KEY_I:?config.env 에 ARTIFACT_KEY_I 가 없다(bottleneck-diagnosis.md — 진단 계측 JAR)}" ;;
   E|F|G|H|V) KEY="${ARTIFACT_KEY_ASYNC:?config.env 에 ARTIFACT_KEY_ASYNC 가 없다(async-variant.md)}" ;;
 esac
 # E·F·G·H·V 는 JAR 이 하나고 arm 을 환경변수로 고른다. 값은 부팅 때 SSM env/ 에서 .env 로 떨어진다(async-variant.md 1절).

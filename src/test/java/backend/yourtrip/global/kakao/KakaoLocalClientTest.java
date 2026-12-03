@@ -188,6 +188,20 @@ class KakaoLocalClientTest {
                     assertThat(mismatch.bestCandidateName()).isEqualTo("전혀다른가게"));
         }
 
+        /**
+         * WebClient 는 URI 를 {@code .uri(...)} 시점에 바로 조립해, 중괄호가 든 장소명은 구독 전에
+         * 예외를 던진다. 그 예외가 Mono 오류로 바뀌지 않으면 그라운딩 스트림을 깨고 코스 생성 전체가
+         * 실패한다 — 동기 시절처럼 그 후보만 실패 값으로 끝나야 한다.
+         */
+        @Test
+        @DisplayName("중괄호가 든 장소명도 예외가 아니라 실패 값으로 끝난다 — 후보 하나가 코스를 죽이지 않는다")
+        void templateLikeNameBecomesFailedValue() {
+            stubDocuments(document("아무가게", "경북 경주시 원화로 102", "FD6"));
+
+            assertThat(kakaoLocalClient.lookupBestPlaceMono("{branch}점", "경주").block())
+                .isInstanceOf(PlaceLookup.Failed.class);
+        }
+
         @Test
         @DisplayName("이름 게이트를 걸지 않는 조회는 NameMismatch를 낼 수 없다 — 4-8 판정 14")
         void firstPlaceLookupNeverMismatches() {

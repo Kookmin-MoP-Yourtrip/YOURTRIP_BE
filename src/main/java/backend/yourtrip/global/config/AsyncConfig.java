@@ -18,9 +18,14 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
  *   <li>{@code courseImageCleanupExecutor} — 커밋 이후의 S3 정리 후처리</li>
  *   <li>{@code aiRequestExecutor} — AI 코스 생성 요청 전체. Tomcat 워커를 AI 대기에서 뗀다</li>
  *   <li>{@code aiAgentExecutor} — AI 코스 생성의 LLM 호출 (ROADMAP 5-1)</li>
- *   <li>{@code placeGroundingExecutor} — AI 코스 생성의 장소 API 호출 (ROADMAP 5-1)</li>
  *   <li>{@code mailExecutor} — 인증 메일 SMTP 발송. Tomcat 워커를 SMTP 대기에서 뗀다 (#221)</li>
  * </ul>
+ *
+ * <p><b>장소 API(카카오·네이버·TourAPI) 호출에는 풀이 없다.</b> 예전에는 {@code placeGroundingExecutor}
+ * (16스레드)가 호출 하나에 스레드 하나를 붙여 돌렸는데, 네이버 제한기 대기까지 그 스레드 안에서 자서
+ * #229 부하테스트에서 16스레드가 전부 대기에 묶였다. 지금은 WebClient 의 {@code Mono}를 그대로 써서
+ * 대기는 타이머가, 응답 대기는 Netty 이벤트 루프가 맡는다
+ * (docs/tasks/ai-course-redesign/bottleneck-diagnosis.md).
  */
 @Configuration
 @EnableAsync
@@ -167,32 +172,4 @@ public class AsyncConfig {
 
     static final int MAIL_THREADS = 4;
     static final int MAIL_QUEUE_CAPACITY = 50;
-
-    /**
-     * AI 코스 생성의 <b>장소 API 호출 전용</b> 풀 — 카카오·네이버·TourAPI가 <b>공유</b>한다.
-     *
-     * <p>provider별로 나누지 않는 이유: 셋 다 짧은 I/O이고 파이프라인에서 단계별로 순차 실행돼
-     * 동시에 경합하지 않는다(후보 공급 → 그라운딩). 나누면 유휴 스레드만 늘어난다.
-     *
-     * <p><b>{@code CallerRunsPolicy}를 쓰는 판단 근거.</b> 이 레포에는 caller-runs가 응답 경로에서
-     * 역효과였던 실측 선례가 있다 — 과거 {@code cloudFrontSigningExecutor}가 요청 스레드까지 서명
-     * <b>CPU</b>를 떠안으면서 커넥션 점유가 오히려 악화됐다. 여기서 가져올 교훈은 정책 이름이 아니라
-     * 판단 기준이다: caller-runs가 이득인지 손해인지는 그 작업이 CPU냐 I/O냐로 갈린다. 장소 API는
-     * I/O라 "거부보다 느린 성공"이 낫다. 다만 요청 스레드가 I/O를 직접 수행하면 사실상 순차 실행으로
-     * 퇴화하므로, "무한정 느린 성공"이 되는 것은 파이프라인 하드 데드라인이 막는다(ROADMAP 5-5).
-     */
-    @Bean(name = "placeGroundingExecutor")
-    public ThreadPoolTaskExecutor placeGroundingExecutor() {
-        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        // 요청 하나가 장소 API 호출 수십 건으로 fan-out된다(후보 공급 ~30 + 검증 ~15). 입장 제한이 없어
-        // 동시 요청이 늘 수 있으므로 core = max 로 16 을 처음부터 둔다 — ThreadPoolExecutor 는 큐 200 이 다
-        // 차야 core 를 넘기므로 core 8 / max 16 은 max 가 사실상 쓰이지 않았다(#177 과 같은 함정).
-        executor.setCorePoolSize(16);
-        executor.setMaxPoolSize(16);
-        executor.setQueueCapacity(200);
-        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
-        executor.setThreadNamePrefix("place-grounding-");
-        executor.initialize();
-        return executor;
-    }
 }
