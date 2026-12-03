@@ -57,6 +57,17 @@ public class CandidateRetrievalStage {
      */
     static final String SUBORDINATE_COLLAPSE_LOG = "day {} {} — 부속 '{}' 을(를) '{}' 에 접었다 ({}m)";
 
+    /**
+     * 요청 하나의 후보 공급이 시간을 어디에 썼는지 남기는 진단 로그(병목 진단).
+     *
+     * <p>지표는 요청을 섞어 분포로만 보여 준다. #229에서 504 원인을 가른 방법은 504 응답 직전의 같은 스레드
+     * 로그를 찾는 것이었으므로, 504가 난 요청의 후보 공급이 <b>늦게 시작했는지</b>(진입 잔여 예산),
+     * <b>지오코딩에서 막혔는지</b>, <b>호출 대기에서 막혔는지</b>를 요청 단위로 볼 수 있어야 한다.
+     * 미완료 건수는 마감 시점에 아직 끝나지 않은 호출 수다.
+     */
+    static final String DIAGNOSIS_LOG =
+        "후보 공급 진단: 진입 잔여 예산 {}ms, 지오코딩 {}ms, 호출 대기 {}ms, 미완료 시더 {}/{}·TourAPI {}/{}";
+
     private final AreaGeocoder areaGeocoder;
     private final NaverLocalSeedSource naverLocalSeedSource;
     private final TourApiSource tourApiSource;
@@ -89,7 +100,10 @@ public class CandidateRetrievalStage {
         List<StyleTag> modifiers = StyleModifierDictionary.modifiersFor(keywords);
         Set<StyleTag> preferredTags = Set.copyOf(StyleModifierDictionary.preferredTagsFor(keywords));
 
+        long entryRemainingMs = deadline.remainingMs();
+        long geocodeStartNanos = System.nanoTime();
         Map<Integer, GeocodeResult> geocodes = geocodeDays(location, days, deadline);
+        long geocodeMs = elapsedMs(geocodeStartNanos);
 
         // 시더와 TourAPI 는 서로를 기다릴 이유가 없다 — 지오코딩 결과만 있으면 둘 다 바로
         // 던질 수 있다. 그래서 두 소스의 호출을 먼저 전부 띄우고 **한 번만** 기다린다.
@@ -99,6 +113,7 @@ public class CandidateRetrievalStage {
         // 여전히 한 번이고, 그 안에서 네이버 왕복 한 번만큼 길어진다.
         List<SeedGroup> seedGroups = seedGroups(location, days, geocodes, modifiers);
         Map<TourCall, List<Integer>> tourCalls = tourCalls(days, geocodes);
+        long callsStartNanos = System.nanoTime();
         List<SubmittedSeeds> seedFutures = submitSeeds(seedGroups, deadline);
         List<CompletableFuture<TourOutcome>> tourFutures = submitTours(tourCalls.keySet());
 
@@ -107,6 +122,9 @@ public class CandidateRetrievalStage {
         seedFutures.forEach(submitted -> pending.add(submitted.done()));
         pending.addAll(tourFutures);
         awaitAll(pending, deadline, "후보 공급");
+        log.info(DIAGNOSIS_LOG, entryRemainingMs, geocodeMs, elapsedMs(callsStartNanos),
+            unfinished(seedFutures.stream().map(SubmittedSeeds::done).toList()), seedFutures.size(),
+            unfinished(tourFutures), tourFutures.size());
 
         List<SeedOutcome> seeds = collectSeeds(seedFutures);
         Map<Integer, List<TourOutcome>> tours = collectTours(tourCalls, tourFutures);
@@ -531,6 +549,14 @@ public class CandidateRetrievalStage {
             // 예상 밖 결함이고, 그래도 나머지 조각은 살린다.
             log.warn("{} 중 예상 밖 오류가 났다 — 끝난 것만 쓴다: {}", label, e.getCause().toString());
         }
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+    }
+
+    private static long unfinished(Collection<? extends CompletableFuture<?>> futures) {
+        return futures.stream().filter(future -> !future.isDone()).count();
     }
 
     private static <T> List<T> collectDone(Collection<CompletableFuture<T>> futures) {

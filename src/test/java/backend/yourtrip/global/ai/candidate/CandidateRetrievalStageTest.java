@@ -22,6 +22,9 @@ import backend.yourtrip.global.ai.pipeline.PlannerPlan;
 import backend.yourtrip.global.ai.route.SlotType;
 import backend.yourtrip.global.common.ApiFailureCause;
 import backend.yourtrip.global.tour.TourApiClient;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.List;
@@ -38,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 /**
  * {@link CandidateRetrievalStage} 단위 테스트 (ROADMAP 5-8).
@@ -571,6 +575,55 @@ class CandidateRetrievalStageTest {
                     .isTrue();
                 assertThat(result.findOrEmpty(1, SlotType.ATTRACTION).candidates()).hasSize(1);
             } finally {
+                pool.shutdownNow();
+            }
+        }
+
+        /**
+         * 504 사례를 요청 단위로 가르는 로그다. 마감까지 끝나지 못한 호출이 어느 소스인지 세어야
+         * "후보 공급 전면 실패"가 지오코딩에서 막힌 것인지 호출 대기에서 막힌 것인지 갈린다.
+         */
+        @Test
+        @DisplayName("마감까지 끝나지 못한 호출을 소스별로 세어 진단 로그에 남긴다")
+        void logsUnfinishedCallsAtDeadline() {
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            CountDownLatch release = new CountDownLatch(1);
+            Logger logger = (Logger) LoggerFactory.getLogger(CandidateRetrievalStage.class);
+            ListAppender<ILoggingEvent> appender = new ListAppender<>();
+            appender.start();
+            logger.addAppender(appender);
+
+            when(areaGeocoder.geocode(anyString(), anyString(), anyString()))
+                .thenReturn(GeocodeResult.resolved(ANCHOR_LAT, ANCHOR_LON, GeocodeOutcome.HIT));
+            when(naverLocalSeedSource.fetchBase(anyString(), any(), any(), any(), any()))
+                .thenReturn(new NaverLocalSeedSource.BaseSeed(CandidateBatch.empty(), false));
+            when(tourApiSource.fetch(anyDouble(), anyDouble(), anyInt()))
+                .thenAnswer(invocation -> {
+                    release.await(5, TimeUnit.SECONDS);
+                    return CandidateBatch.empty();
+                });
+
+            CandidateRetrievalStage parallelStage = new CandidateRetrievalStage(areaGeocoder,
+                naverLocalSeedSource, tourApiSource, new AiCourseMetrics(meterRegistry), pool);
+            try {
+                parallelStage.retrieve("경주", plan(day(1, SlotType.ATTRACTION)), List.of(),
+                    CourseDeadline.startingNow(Duration.ofMillis(300)));
+
+                assertThat(appender.list)
+                    .filteredOn(event -> event.getMessage()
+                        .equals(CandidateRetrievalStage.DIAGNOSIS_LOG))
+                    .singleElement()
+                    .satisfies(event -> {
+                        Object[] args = event.getArgumentArray();
+                        assertThat((long) args[0]).as("진입 잔여 예산").isBetween(1L, 300L);
+                        assertThat(args[3]).as("미완료 시더").isEqualTo(0L);
+                        // 관광 슬롯은 contentTypeId 여러 개를 부른다. 그 전부가 마감에 걸렸다.
+                        assertThat((int) args[6]).as("TourAPI 호출 수").isPositive();
+                        assertThat(args[5]).as("미완료 TourAPI").isEqualTo((long) (int) args[6]);
+                    });
+            } finally {
+                release.countDown();
+                logger.detachAppender(appender);
                 pool.shutdownNow();
             }
         }
