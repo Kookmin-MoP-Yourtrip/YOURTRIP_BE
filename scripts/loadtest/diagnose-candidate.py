@@ -237,10 +237,11 @@ def classify(rec):
         return 'unmatched'
     if rec.get('entryExpired') or rec['entryRemainingMs'] < LATE_START_MS:
         return 'late_start'
-    if rec['seedUnfinished'] + rec['tourUnfinished'] == 0 and rec['seedTotal'] + rec['tourTotal'] > 0:
-        return 'finished'
+    # 순서는 설계 4-2절 표 순서다 — 지오코딩이 예산 절반을 먹었으면 호출이 다 끝났어도 geocode_bound 다.
     if rec['seedTotal'] + rec['tourTotal'] == 0 or rec['geocodeMs'] * 2 >= rec['entryRemainingMs']:
         return 'geocode_bound'
+    if rec['seedUnfinished'] + rec['tourUnfinished'] == 0:
+        return 'finished'
     return 'calls_bound'
 
 
