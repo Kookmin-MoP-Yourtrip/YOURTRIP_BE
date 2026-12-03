@@ -1,7 +1,7 @@
 package backend.yourtrip.global.config;
 
-import backend.yourtrip.global.ai.config.AiAdmissionProperties;
 import backend.yourtrip.global.ai.config.AiLlmProperties;
+import backend.yourtrip.global.ai.config.AiRequestPoolProperties;
 import java.util.concurrent.ThreadPoolExecutor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -50,26 +50,28 @@ public class AsyncConfig {
     /**
      * AI 코스 생성 <b>요청 전체</b>를 쥐는 풀. 요청이 LLM·장소 API를 기다리는 동안 Tomcat 워커를 쥐지 않게 한다.
      *
-     * <p><b>왜 입장 제한이 있는데도 두는가.</b> 입장 제한이 AI 요청을 8건으로 묶어도 그 8건은 워커를 쥔다. 평소에는 문제가
-     * 없지만(실측 Tomcat 7/32) 후속 단계가 멈추거나 상한 설정이 어긋날 때의 이중 방어다. 처리량을 늘리는 장치가 아니다 —
-     * 처리량은 LLM 슬롯이 정한다. 근거: {@code docs/tasks/ai-bulkhead-loadtest/measurement.md} 8절
+     * <p><b>입장 제한이 아니라 자원 보호 안전망이다.</b> 예전에는 LLM 작업 자리로 요청을 미리 거절했지만(#192, #200),
+     * 지금은 몰린 요청을 받아들여 LLM 슬롯 대기와 폴백으로 흡수한다. 이 풀은 처리 중인 요청이 쌓일 때 스레드가
+     * 무한히 늘지 않게 하는 상한이고, 평소에는 닿지 않는 크기로 둔다. 처리량은 LLM 슬롯이 정한다.
      *
-     * <p>스레드는 요청 수 상한과 같다. 입장한 요청만 들어오므로 상한이 곧 동시 작업 수다. 큐는 거절 경로가 아니라,
-     * 자리를 돌려준 직후 아직 정리 중인 스레드와 새 요청이 잠깐 겹치는 틈을 받는 몫이라 같은 크기로 둔다. 거부 정책은
-     * 기본값(AbortPolicy)이다 — {@code CallerRunsPolicy}면 넘친 요청을 Tomcat 워커가 직접 돌려 이 풀의 목적이 사라진다.
+     * <p>스레드 수는 {@code ai.course.request-pool.size}이고 <b>큐는 없다</b>(core = max, 큐 0). 큐가 있으면 풀에 들어가기 전의
+     * 대기가 예산 시계 밖에서 생겨 응답 최대 시간이 늘어난다. 넘친 요청은 {@code AbortPolicy}로 즉시 거절돼
+     * {@code AiRequestDispatcher}가 429로 바꾼다. {@code CallerRunsPolicy}면 넘친 요청을 Tomcat 워커가 직접 돌려
+     * 이 풀의 목적이 사라진다.
      *
      * <p>종료 시 진행 중인 요청을 예산({@code ai.course.budget-ms} 35초)만큼 기다린다.
      */
     @Bean(name = "aiRequestExecutor")
-    public ThreadPoolTaskExecutor aiRequestExecutor(AiAdmissionProperties admissionProperties) {
-        return requestExecutorFor(admissionProperties.maxRequests());
+    public ThreadPoolTaskExecutor aiRequestExecutor(AiRequestPoolProperties poolProperties) {
+        return requestExecutorFor(poolProperties.size());
     }
 
-    static ThreadPoolTaskExecutor requestExecutorFor(int maxRequests) {
+    public static ThreadPoolTaskExecutor requestExecutorFor(int size) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(maxRequests);
-        executor.setMaxPoolSize(maxRequests);
-        executor.setQueueCapacity(maxRequests);
+        executor.setCorePoolSize(size);
+        executor.setMaxPoolSize(size);
+        executor.setQueueCapacity(0);
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setThreadNamePrefix("ai-request-");
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(40);
@@ -170,7 +172,7 @@ public class AsyncConfig {
      * AI 코스 생성의 <b>장소 API 호출 전용</b> 풀 — 카카오·네이버·TourAPI가 <b>공유</b>한다.
      *
      * <p>provider별로 나누지 않는 이유: 셋 다 짧은 I/O이고 파이프라인에서 단계별로 순차 실행돼
-     * 동시에 경합하지 않는다(후보 공급 → 그라운딩 → URL 보강). 나누면 유휴 스레드만 늘어난다.
+     * 동시에 경합하지 않는다(후보 공급 → 그라운딩). 나누면 유휴 스레드만 늘어난다.
      *
      * <p><b>{@code CallerRunsPolicy}를 쓰는 판단 근거.</b> 이 레포에는 caller-runs가 응답 경로에서
      * 역효과였던 실측 선례가 있다 — 과거 {@code cloudFrontSigningExecutor}가 요청 스레드까지 서명
@@ -182,8 +184,10 @@ public class AsyncConfig {
     @Bean(name = "placeGroundingExecutor")
     public ThreadPoolTaskExecutor placeGroundingExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        // 요청 하나가 장소 API 호출 수십 건으로 fan-out된다(후보 공급 ~30 + 검증 ~15 + URL 보강 ~15).
-        executor.setCorePoolSize(8);
+        // 요청 하나가 장소 API 호출 수십 건으로 fan-out된다(후보 공급 ~30 + 검증 ~15). 입장 제한이 없어
+        // 동시 요청이 늘 수 있으므로 core = max 로 16 을 처음부터 둔다 — ThreadPoolExecutor 는 큐 200 이 다
+        // 차야 core 를 넘기므로 core 8 / max 16 은 max 가 사실상 쓰이지 않았다(#177 과 같은 함정).
+        executor.setCorePoolSize(16);
         executor.setMaxPoolSize(16);
         executor.setQueueCapacity(200);
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());

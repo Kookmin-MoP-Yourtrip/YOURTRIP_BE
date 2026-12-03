@@ -14,7 +14,7 @@ import org.springframework.http.HttpStatus;
  * <h2>설계가 지정한 다섯 중 셋만 만든다</h2>
  * 설계(운영 관심사 "신규 {@code AiCourseErrorCode}")는 다섯 개를 열거했지만, 같은 문서의
  * <b>degrade, don't fail</b> 표가 그중 둘의 발화 경로를 스스로 막는다. 처음에는 셋을 막았는데,
- * {@code AI_COURSE_BUSY}는 동시 입장 제한(#192)이 발화 경로를 새로 만들어 추가했다.
+ * {@code AI_COURSE_BUSY}는 요청 풀 포화 거절(#192의 입장 제한에서 이어진 코드)이 발화 경로를 만들어 추가했다.
  *
  * <ul>
  *   <li>{@code AI_PLAN_FAILED} — Planner 실패는 {@code DefaultPlannerPlans}의 결정론적 기본
@@ -26,7 +26,7 @@ import org.springframework.http.HttpStatus;
  *
  * <p>{@code AI_COURSE_BUSY}를 처음에 빼 둔 이유는 그때의 유일한 포화 지점이 LLM 슬롯이었기
  * 때문이다. 슬롯 포화는 {@code OpenAiLlmClient}의 permit 획득 실패라 다른 전송 실패와 <b>같은
- * {@code LlmTransportException} 타입</b>으로 나오고, 구분하더라도 degrade에 먹힌다. 입장 제한은
+ * {@code LlmTransportException} 타입</b>으로 나오고, 구분하더라도 degrade에 먹힌다. 요청 풀 포화 거절은
  * 파이프라인에 들어가기 <b>전에</b> 거절하므로 degrade를 거치지 않는다 — 그래서 이제 이 코드로
  * 사용자에게 도달한다.
  *
@@ -56,9 +56,9 @@ public enum AiCourseErrorCode implements ErrorCode {
         HttpStatus.GATEWAY_TIMEOUT),
 
     /**
-     * 서버의 입장 총량(LLM 작업 자리, #200)이 모자라 파이프라인을 시작하지 않았다 (#192). 위 둘과 달리 <b>아무 작업도
-     * 하지 않은 거절</b>이라 즉시 나가고, {@code Retry-After} 헤더로 재시도 간격을 함께 준다
-     * ({@code RetryLaterException}).
+     * AI 요청 풀이 가득 차 파이프라인을 시작하지 않았다. 위 둘과 달리 <b>아무 작업도 하지 않은 거절</b>이라 즉시 나가고,
+     * {@code Retry-After} 헤더로 재시도 간격을 함께 준다({@code RetryLaterException}). 처리 중인 요청이 풀 크기만큼 쌓였을 때
+     * 발화하며 {@code ai.course.saturated}로 센다. 후속 단계 정체 여부는 실행기·단계별 지표를 함께 봐야 안다.
      */
     AI_COURSE_BUSY("AI 코스 생성 요청이 많습니다. 잠시 후 다시 시도해주세요",
         HttpStatus.TOO_MANY_REQUESTS);
