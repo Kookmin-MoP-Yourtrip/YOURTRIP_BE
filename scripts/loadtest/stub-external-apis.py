@@ -73,6 +73,13 @@ def lognormal_ms(median_ms: float, sigma: float = 0.35, cap_factor: float = 3.0)
     return min(value, median_ms * cap_factor)
 
 
+class StubServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # listen() 은 서버 생성 중(server_activate)에 이 값으로 호출된다. 생성 뒤에 대입하면 적용되지 않으므로
+    # 클래스 속성으로 둔다. 연결이 몰릴 때 기본 대기열(5)이 부하 측정에 끼어들지 않게 한다.
+    request_queue_size = 1024
+
+
 class Handler(BaseHTTPRequestHandler):
     # keep-alive — reactor-netty 가 연결을 재사용한다. 1.0 이면 호출마다 연결이 새로 열려 측정이 왜곡된다.
     protocol_version = "HTTP/1.1"
@@ -136,8 +143,11 @@ class Handler(BaseHTTPRequestHandler):
         self._enter()
         try:
             if url.path == "/__stats":
+                # 복사만 잠금 안에서 한다. _send() 는 연결이 끊기면 _bump() 로 같은 LOCK 을 다시 잡는데,
+                # threading.Lock 은 같은 스레드의 재획득도 막아 통계 요청과 이후 모든 호출이 멈춘다.
                 with LOCK:
-                    self._send(200, dict(STATS))
+                    snapshot = dict(STATS)
+                self._send(200, snapshot)
             elif url.path == "/search/v1/local":
                 self._naver(parse_qs(url.query))
             elif url.path == "/v2/local/search/keyword.json":
@@ -309,9 +319,7 @@ def main():
     ARGS = parser.parse_args()
     random.seed(ARGS.seed)
 
-    server = ThreadingHTTPServer((ARGS.host, ARGS.port), Handler)
-    server.daemon_threads = True
-    server.request_queue_size = 1024
+    server = StubServer((ARGS.host, ARGS.port), Handler)
     print("stub listening on %s:%d" % (ARGS.host, ARGS.port), flush=True)
     server.serve_forever()
 

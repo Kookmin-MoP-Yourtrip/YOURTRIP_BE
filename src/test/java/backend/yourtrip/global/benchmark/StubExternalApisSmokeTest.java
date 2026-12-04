@@ -96,5 +96,10 @@ class StubExternalApisSmokeTest {
 
         assertThat(draft.days()).hasSize(3);
         assertThat(draft.days()).allSatisfy(day -> assertThat(day.places()).isNotEmpty());
+        // 후보 폴백만으로도 장소는 채워진다. Curator 응답이 전부 거부되는(스텁 형식이 DTO·검증기와 어긋난) 상태를
+        // 잡으려면 Curator 가 실제로 칸을 채웠는지도 봐야 한다.
+        double curatorFilled = registry.find("ai.curation.slot").tag("result", "curator").counters().stream()
+            .mapToDouble(c -> c.count()).sum();
+        assertThat(curatorFilled).as("Curator 가 채운 칸 수").isGreaterThan(0);
     }
 }
