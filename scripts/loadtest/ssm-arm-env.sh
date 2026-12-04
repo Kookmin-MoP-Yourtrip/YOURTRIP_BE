@@ -96,6 +96,33 @@ set_arm_env() {
     delete_ssm_key "$ARM_ENV_PREFIX/JAVA_TOOL_OPTIONS"
   fi
 }
+# ── 외부 API 스텁 · 요청 풀 크기 (ai-async-llm-calls/loadtest.md B부) ───────────────
+# 스텁은 앱 인스턴스 안에서 127.0.0.1 로 뜬다(scripts/loadtest/stub-external-apis.py). 앱은 base-url 설정만 이쪽으로 돌린다.
+# @Value("${naver.local.base-url}") 도 환경변수 NAVER_LOCAL_BASEURL 로 덮인다 — 대시를 뺀 형태(릴랙스드 바인딩).
+# TOUR_BASEURL 은 이 함수가 지우지 않는다: 스텁을 안 쓰는 회차도 TourAPI 는 막아 두는 측정 전제라 별도로 관리한다.
+STUB_PORT="${STUB_PORT:-18080}"
+STUB_ENV_KEYS=(NAVER_LOCAL_BASEURL KAKAO_LOCAL_BASEURL LLM_OPENAI_BASEURL)
+POOL_ENV_KEY=AI_COURSE_REQUESTPOOL_SIZE
+set_stub_env() {
+  local k
+  for k in "${STUB_ENV_KEYS[@]}"; do
+    aws ssm put-parameter --name "$ARM_ENV_PREFIX/$k" --value "http://127.0.0.1:$STUB_PORT" --type String --overwrite >/dev/null
+  done
+  aws ssm put-parameter --name "$ARM_ENV_PREFIX/TOUR_BASEURL" --value "http://127.0.0.1:9" --type String --overwrite >/dev/null
+}
+clear_stub_env() {
+  local k
+  for k in "${STUB_ENV_KEYS[@]}"; do
+    delete_ssm_key "$ARM_ENV_PREFIX/$k"
+  done
+}
+# 요청 풀 크기. 비우면 키를 지워 운영 기본값(32)으로 뜬다.
+set_pool_env() {
+  aws ssm put-parameter --name "$ARM_ENV_PREFIX/$POOL_ENV_KEY" --value "$1" --type String --overwrite >/dev/null
+}
+clear_pool_env() {
+  delete_ssm_key "$ARM_ENV_PREFIX/$POOL_ENV_KEY"
+}
 clear_arm_env() {
   local k
   for k in "${ARM_ENV_KEYS[@]}"; do
