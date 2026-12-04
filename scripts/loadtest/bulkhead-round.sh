@@ -10,10 +10,14 @@
 #   5. k6 EC2 에서 회차 실행(약 15분)
 #   6. 수집 종료 → 자료 회수 → ALB CloudWatch 지표 → 집계·판정
 #
-# 사용:  bash scripts/loadtest/bulkhead-round.sh <A|B|C|D|E|F|G|H|I|P|V|R> <분당 도착률> <반복 번호>
+# 사용:  bash scripts/loadtest/bulkhead-round.sh <A|B|C|D|E|F|G|H|I|N|P|V|R> <분당 도착률> <반복 번호>
 #   R 은 AI 코스 요청 흐름 재설계(#228) — 입장 제한 없이 요청 풀 포화 시에만 429. 설계: docs/tasks/ai-course-redesign/loadtest.md
 #   I 는 R 과 같은 동작에 후보 공급 병목 진단 계측만 더한 JAR. 설계: docs/tasks/ai-course-redesign/bottleneck-diagnosis.md
+#   N 은 논블로킹 전환 뒤 현재 dev(#232 머지) — 한계 탐색 A부. 설계: docs/tasks/ai-async-llm-calls/loadtest.md
 #   예:  bash scripts/loadtest/bulkhead-round.sh A 40 1      → results/ai-bulkhead/r40-A1/
+#   외부 API 를 스텁으로 돌리고 요청 풀 크기를 정하려면(ai-async-llm-calls/loadtest.md 4-3절. 네이버·OpenAI 호출 0건):
+#        STUB=1 POOL_SIZE=64 bash scripts/loadtest/bulkhead-round.sh N 100 s64   → r100-Ns64/
+#        (스텁 지연은 STUB_ARGS="--openai-curator-ms 7500 --naver-ms 150" 처럼 넘긴다. STUB 을 비우면 실호출이다)
 #   D 는 일수 가중 입장(#200)이다. 여행 일수를 섞으려면 DAYS_MIX 를 환경변수로 넘긴다(비우면 3일 고정):
 #        DAYS_MIX=1:20,2:20,3:20,4:20,5:20 bash scripts/loadtest/bulkhead-round.sh D 40 m1
 # 설정:  results/ai-bulkhead/config.env (scripts/loadtest/bulkhead.env.example 참고)
@@ -22,10 +26,10 @@
 # 그것들은 회차가 아니라 측정 전체의 앞뒤에 한 번씩 하는 일이다(10-2·10-5절).
 set -euo pipefail
 
-ARM="${1:?A|B|C|D|E|F|G|H|I|P|V|R}"
+ARM="${1:?A|B|C|D|E|F|G|H|I|N|P|V|R}"
 RATE="${2:?분당 도착률}"
 REP="${3:?반복 번호}"
-case "$ARM" in A|B|C|D|E|F|G|H|I|P|V|R) ;; *) echo "arm 은 A~I·P·V·R 중 하나(C 는 비교 실험 #201, D 는 일수 가중 입장 #200, E·F·G·H·P·V 는 async-variant.md, R 은 재설계 loadtest.md, I 는 bottleneck-diagnosis.md)" >&2; exit 2 ;; esac
+case "$ARM" in A|B|C|D|E|F|G|H|I|N|P|V|R) ;; *) echo "arm 은 A~I·P·V·R 중 하나(C 는 비교 실험 #201, D 는 일수 가중 입장 #200, E·F·G·H·P·V 는 async-variant.md, R 은 재설계 loadtest.md, I 는 bottleneck-diagnosis.md)" >&2; exit 2 ;; esac
 # 본 도착의 여행 일수 분포(ai-bulkhead.js 의 DAYS_MIX). 같은 시드면 일수 순서도 같아 arm 끼리 그대로 비교된다.
 DAYS_MIX="${DAYS_MIX:-}"
 
@@ -63,6 +67,7 @@ case "$ARM" in
   P) KEY="${ARTIFACT_KEY_P:?config.env 에 ARTIFACT_KEY_P 가 없다(async-variant.md 3-4절)}" ;;
   R) KEY="${ARTIFACT_KEY_R:?config.env 에 ARTIFACT_KEY_R 가 없다(재설계 loadtest.md — dev 의 #228 머지 커밋 JAR)}" ;;
   I) KEY="${ARTIFACT_KEY_I:?config.env 에 ARTIFACT_KEY_I 가 없다(bottleneck-diagnosis.md — 진단 계측 JAR)}" ;;
+  N) KEY="${ARTIFACT_KEY_N:?config.env 에 ARTIFACT_KEY_N 가 없다(ai-async-llm-calls/loadtest.md — #232 머지 커밋 JAR)}" ;;
   E|F|G|H|V) KEY="${ARTIFACT_KEY_ASYNC:?config.env 에 ARTIFACT_KEY_ASYNC 가 없다(async-variant.md)}" ;;
 esac
 # E·F·G·H·V 는 JAR 이 하나고 arm 을 환경변수로 고른다. 값은 부팅 때 SSM env/ 에서 .env 로 떨어진다(async-variant.md 1절).
@@ -125,6 +130,13 @@ case "$ARM" in
   V) set_arm_env false 100000 100000 true ;;
   *) clear_arm_env ;;
 esac
+# 외부 API 스텁(STUB=1)과 요청 풀 크기(POOL_SIZE)는 arm 과 별개 축이다 — 앞 회차 값이 남지 않게 매번 정리하고 다시 넣는다.
+# 스텁 회차는 라벨의 반복 번호에 구성을 적는다(예: ... N 100 s64 → r100-Ns64). 설계: ai-async-llm-calls/loadtest.md B부.
+clear_stub_env
+if [ "${STUB:-0}" = 1 ]; then set_stub_env; fi
+if [ -n "${POOL_SIZE:-}" ]; then set_pool_env "$POOL_SIZE"; else clear_pool_env; fi
+if [ "${STUB:-0}" = 1 ]; then API_MODE="스텁"; else API_MODE="실호출"; fi
+log "구성: 외부 API $API_MODE · 요청 풀 ${POOL_SIZE:-기본값}"
 log "artifact_key → $KEY, instance refresh 시작"
 aws ssm put-parameter --name "$SSM_ARTIFACT_KEY_PARAM" --value "$KEY" --type String --overwrite >/dev/null
 REFRESH_ID=$(aws autoscaling start-instance-refresh --auto-scaling-group-name "$ASG_NAME" \
@@ -163,11 +175,10 @@ case "$DEPLOYED" in
   *"$KEY"*) log "배포 확인: $DEPLOYED" ;;
   *) log "중단: 의도한 JAR 이 아니다 — $DEPLOYED"; exit 3 ;;
 esac
-# 헬스체크 경로(8080 /actuator)가 liveness 만 담는지까지 본다 — 전체 health 면 DB 순간 장애에 교체 폭풍이 된다.
-LIVENESS=$(app_ssh "curl -sf http://localhost:8080/actuator" || true)
-app_ssh "curl -sf -o /dev/null http://localhost:8081/actuator/prometheus" \
-  && [ "$LIVENESS" = '{"status":"UP","components":{"livenessState":{"status":"UP"}}}' ] \
-  || { log "중단: 관리 포트(8081) 또는 헬스체크 경로(8080 /actuator)가 기대와 다르다: $LIVENESS (설계 문서 6-2)"; exit 3; }
+# 헬스체크는 #216 이후 관리 포트(8081)의 liveness 그룹이다 — 앱 포트(8080)의 /actuator 는 열려 있지 않다.
+# 전체 health 면 DB 순간 장애에 교체 폭풍이 되므로, liveness 가 DB·Redis 를 담지 않는지까지 본다.
+LIVENESS=$(app_ssh "curl -sf http://localhost:8081/actuator/health/liveness" || true)
+app_ssh "curl -sf -o /dev/null http://localhost:8081/actuator/prometheus"   && grep -q '"livenessState":{"status":"UP"}' <<< "$LIVENESS"   && ! grep -qiE '"(db|redis|diskSpace)"' <<< "$LIVENESS"   || { log "중단: 관리 포트(8081) 지표 또는 liveness 그룹이 기대와 다르다: $LIVENESS (설계 문서 6-2)"; exit 3; }
 
 # V 는 피닝 추적 옵션이 JVM 에 실제로 실렸는지 기동 로그로 확인한다. r40-V 는 수집 로그에 기동 구간이 없어
 # 피닝 0건이 "없었다"인지 "추적이 꺼져 있었다"인지 가르지 못했다(measurement.md 8-4).
@@ -184,6 +195,20 @@ app_ssh "mkdir -p /tmp/bulkhead"
 app_scp "$REPO/scripts/loadtest/bulkhead-collect.sh" "$REPO/scripts/loadtest/poll-metrics.sh" \
   "$REPO/scripts/loadtest/bulkhead-cache-evict.py" "$SSH_USER@$INSTANCE_ID:/tmp/bulkhead/"
 app_ssh "sudo python3 /tmp/bulkhead/bulkhead-cache-evict.py" | tee -a "$LOG"
+# 외부 API 스텁은 앱이 부팅한 뒤에 띄운다 — 앱은 요청이 올 때만 외부를 부르므로 그 사이 연결 거부를 보지 않는다.
+# systemd-run 이라 ssh 세션이 끝나도 살아 있고, 로그는 journalctl -u yourtrip-stub 로 본다.
+if [ "${STUB:-0}" = 1 ]; then
+  app_scp "$REPO/scripts/loadtest/stub-external-apis.py" "$SSH_USER@$INSTANCE_ID:/tmp/bulkhead/"
+  app_ssh "sudo systemd-run --quiet --unit=yourtrip-stub python3 /tmp/bulkhead/stub-external-apis.py --port $STUB_PORT ${STUB_ARGS:-}"
+  STUB_UP=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    STUB_UP=$(app_ssh "curl -sf http://127.0.0.1:$STUB_PORT/__stats" || true)
+    [ -n "$STUB_UP" ] && break
+    sleep 1
+  done
+  [ -n "$STUB_UP" ] || { log "중단: 외부 API 스텁이 뜨지 않았다"; exit 3; }
+  log "스텁 기동: ${STUB_ARGS:-기본 지연}"
+fi
 REMOTE_OUT="/var/tmp/bulkhead/$LABEL"
 app_ssh "sudo mkdir -p /var/tmp/bulkhead && sudo bash /tmp/bulkhead/bulkhead-collect.sh start $REMOTE_OUT" | tee -a "$LOG"
 
@@ -229,6 +254,18 @@ if [ "${DRAIN_WAIT_SEC:-0}" -gt 0 ]; then
 fi
 
 # ── 6. 회수 · 판정 ───────────────────────────────────────────────────────────
+# 스텁 회차는 스텁이 네 종류 호출을 실제로 받았는지 확인한다. 받지 못했다면 환경변수 오버라이드가 먹히지 않은 것이고,
+# 앱은 실제 네이버·OpenAI 를 불렀다 — 그 회차는 스텁 측정이 아니므로 버린다.
+if [ "${STUB:-0}" = 1 ]; then
+  app_ssh "curl -sf http://127.0.0.1:$STUB_PORT/__stats" > "$OUT/stub-stats.json" || true
+  log "스텁 통계: $(cat "$OUT/stub-stats.json")"
+  python -c "
+import json, sys
+s = json.load(open(sys.argv[1]))
+missing = [k for k in ('naver', 'kakao', 'openai_planner', 'openai_curator') if s.get(k, 0) <= 0]
+sys.exit(1 if missing else 0)
+" "$(win "$OUT/stub-stats.json")" || { log "중단: 스텁이 네이버·카카오·OpenAI 호출을 모두 받지 못했다 — base-url 오버라이드가 앱에 적용되지 않았다(이 회차는 실호출을 섞었을 수 있다)"; exit 3; }
+fi
 app_ssh "sudo bash /tmp/bulkhead/bulkhead-collect.sh stop $REMOTE_OUT" | tee -a "$LOG"
 app_scp "$SSH_USER@$INSTANCE_ID:$REMOTE_OUT.tar.gz" "$OUT/server.tar.gz"
 tar -xzf "$OUT/server.tar.gz" -C "$OUT"
